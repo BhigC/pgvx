@@ -1,4 +1,7 @@
+pub mod api;
 pub mod backend;
+pub mod bench;
+pub mod cli;
 pub mod cluster;
 pub mod config;
 pub mod error;
