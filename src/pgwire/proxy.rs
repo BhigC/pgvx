@@ -22,7 +22,7 @@ const BACKEND_DIAL_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const BACKEND_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(10);
 
-type FlightSlot = Arc<Mutex<Option<SocketAddr>>>;
+type FlightSlot = Arc<Mutex<Option<Result<SocketAddr, String>>>>;
 type FlightMap = Mutex<HashMap<String, FlightSlot>>;
 
 /// Resolves a Postgres branch name to its backend VM address (waking it if hibernated)
@@ -99,15 +99,15 @@ impl BranchConnGuard {
         branch_conns: Arc<StdMutex<HashMap<String, usize>>>,
         resolver: Arc<dyn BranchResolver>,
     ) -> Self {
-        let new_count = {
-            let mut map = branch_conns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let entry = map.entry(branch.clone()).or_insert(0);
-            *entry += 1;
-            *entry
-        };
+        let mut map = branch_conns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = map.entry(branch.clone()).or_insert(0);
+        *entry += 1;
+        let new_count = *entry;
+        // Call while holding branch_conns so transitions and notifications stay strictly ordered.
         resolver.record_activity(&branch, new_count);
+        drop(map);
         Self {
             branch,
             branch_conns,
@@ -118,23 +118,22 @@ impl BranchConnGuard {
 
 impl Drop for BranchConnGuard {
     fn drop(&mut self) {
-        let new_count = {
-            let mut map = self
-                .branch_conns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match map.get_mut(&self.branch) {
-                Some(count) if *count > 1 => {
-                    *count -= 1;
-                    *count
-                }
-                Some(_) => {
-                    map.remove(&self.branch);
-                    0
-                }
-                None => 0,
+        let mut map = self
+            .branch_conns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let new_count = match map.get_mut(&self.branch) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                *count
             }
+            Some(_) => {
+                map.remove(&self.branch);
+                0
+            }
+            None => 0,
         };
+        // Call while holding branch_conns so a stale 0 cannot be delivered after a later 1.
         self.resolver.record_activity(&self.branch, new_count);
     }
 }
@@ -329,8 +328,11 @@ impl ProxyState {
         };
 
         let mut resolved = slot.lock().await;
-        if let Some(addr) = *resolved {
-            return Ok(addr);
+        if let Some(result) = resolved.as_ref() {
+            return match result {
+                Ok(addr) => Ok(*addr),
+                Err(msg) => Err(PgvxError::Backend(msg.clone())),
+            };
         }
 
         let result = self.resolver.resolve_and_wake(branch).await;
@@ -346,11 +348,14 @@ impl ProxyState {
 
         match result {
             Ok(addr) => {
-                *resolved = Some(addr);
+                *resolved = Some(Ok(addr));
                 self.stats.wake_events.fetch_add(1, Ordering::Relaxed);
                 Ok(addr)
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                *resolved = Some(Err(err.to_string()));
+                Err(err)
+            }
         }
     }
 }

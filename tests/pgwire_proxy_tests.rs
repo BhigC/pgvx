@@ -35,9 +35,17 @@ impl TestResolver {
     }
 
     fn with_fail_first(backend_addr: SocketAddr, fail_first_n: usize) -> Self {
+        Self::with_delay_and_fail_first(backend_addr, Duration::ZERO, fail_first_n)
+    }
+
+    fn with_delay_and_fail_first(
+        backend_addr: SocketAddr,
+        wake_delay: Duration,
+        fail_first_n: usize,
+    ) -> Self {
         Self {
             backend_addr,
-            wake_delay: Duration::ZERO,
+            wake_delay,
             wake_calls: AtomicUsize::new(0),
             fail_first_n: AtomicUsize::new(fail_first_n),
             activity_log: Mutex::new(Vec::new()),
@@ -385,6 +393,72 @@ async fn test_failed_wake_clears_flight_for_retry() {
     wait_until(Duration::from_secs(2), || {
         stats.active_connections.load(Ordering::SeqCst) == 0
             && resolver.last_activity("flaky") == Some(0)
+    })
+    .await;
+    assert_eq!(resolver.wake_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(stats.wake_events.load(Ordering::SeqCst), 1);
+
+    shutdown_tx.send(true).unwrap();
+    proxy_task.await.unwrap().unwrap();
+    backend_task.abort();
+}
+
+#[tokio::test]
+async fn test_concurrent_failed_wake_coalesces_then_retries() {
+    const CLIENT_COUNT: usize = 10;
+
+    let (backend_addr, backend_task) = spawn_echo_backend("postgres").await;
+    let resolver = Arc::new(TestResolver::with_delay_and_fail_first(
+        backend_addr,
+        Duration::from_millis(80),
+        1,
+    ));
+    let (proxy_addr, stats, shutdown_tx, proxy_task) =
+        spawn_proxy(resolver.clone(), Duration::from_secs(2)).await;
+
+    let barrier = Arc::new(Barrier::new(CLIENT_COUNT));
+    let mut clients = Vec::with_capacity(CLIENT_COUNT);
+    for _ in 0..CLIENT_COUNT {
+        let barrier = barrier.clone();
+        clients.push(tokio::spawn(async move {
+            let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+            barrier.wait().await;
+            client
+                .write_all(&startup_bytes("postgres.flaky-concurrent", "app"))
+                .await
+                .unwrap();
+            assert_socket_closed(&mut client).await;
+        }));
+    }
+
+    for client in clients {
+        client.await.unwrap();
+    }
+
+    wait_until(Duration::from_secs(2), || {
+        stats.proxy_errors.load(Ordering::SeqCst) == CLIENT_COUNT as u64
+            && stats.active_connections.load(Ordering::SeqCst) == 0
+            && resolver.last_activity("flaky-concurrent") == Some(0)
+    })
+    .await;
+
+    assert_eq!(resolver.wake_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.wake_events.load(Ordering::SeqCst), 0);
+
+    let mut retry = TcpStream::connect(proxy_addr).await.unwrap();
+    retry
+        .write_all(&startup_bytes("postgres.flaky-concurrent", "app"))
+        .await
+        .unwrap();
+    retry.write_all(b"retry-ok").await.unwrap();
+    let mut echoed = [0u8; 8];
+    retry.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"retry-ok");
+    drop(retry);
+
+    wait_until(Duration::from_secs(2), || {
+        stats.active_connections.load(Ordering::SeqCst) == 0
+            && resolver.last_activity("flaky-concurrent") == Some(0)
     })
     .await;
     assert_eq!(resolver.wake_calls.load(Ordering::SeqCst), 2);
