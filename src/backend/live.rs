@@ -249,22 +249,25 @@ impl VirtaxBackend for LiveVirtaxBackend {
             .await
             .map_err(map_virtax_err)?;
 
-            self.wait_for_postgres_ready(&vm_id).await
+            self.wait_for_postgres_ready(&vm_id).await?;
+
+            let live = self
+                .client
+                .machines()
+                .get(&machine)
+                .await
+                .map_err(map_virtax_err)?;
+            machine_to_vm_info(&live)
         }
         .await;
 
-        if let Err(err) = setup_res {
-            self.cleanup_vm_best_effort(&vm_id, true).await;
-            return Err(err);
+        match setup_res {
+            Ok(vm_info) => Ok(vm_info),
+            Err(err) => {
+                self.cleanup_vm_best_effort(&vm_id, true).await;
+                Err(err)
+            }
         }
-
-        let live = self
-            .client
-            .machines()
-            .get(&machine)
-            .await
-            .map_err(map_virtax_err)?;
-        machine_to_vm_info(&live)
     }
 
     async fn capture_point(&self, vm_id: &str, name: &str) -> Result<PointInfo, PgvxError> {
@@ -330,7 +333,14 @@ impl VirtaxBackend for LiveVirtaxBackend {
             }
         };
 
-        machine_to_vm_info(&machine)
+        let vm_id = machine.id.to_string();
+        match machine_to_vm_info(&machine) {
+            Ok(vm_info) => Ok(vm_info),
+            Err(err) => {
+                self.cleanup_vm_best_effort(&vm_id, true).await;
+                Err(err)
+            }
+        }
     }
 
     async fn hibernate_vm(&self, vm_id: &str) -> Result<(), PgvxError> {
@@ -458,7 +468,10 @@ impl VirtaxBackend for LiveVirtaxBackend {
             .list()
             .await
             .map_err(map_virtax_err)?;
-        machines.iter().map(machine_to_vm_info).collect()
+        machines
+            .iter()
+            .map(|machine| machine_to_vm_info_with_ip_policy(machine, false))
+            .collect()
     }
 
     async fn list_points(&self) -> Result<Vec<PointInfo>, PgvxError> {
@@ -556,6 +569,10 @@ fn expect_arrived(arrival: Arrival, action: &str) -> Result<Machine, (Option<Str
 }
 
 fn machine_to_vm_info(machine: &Machine) -> Result<VmInfo, PgvxError> {
+    machine_to_vm_info_with_ip_policy(machine, true)
+}
+
+fn machine_to_vm_info_with_ip_policy(machine: &Machine, require_ip: bool) -> Result<VmInfo, PgvxError> {
     let state = match machine.phase {
         Phase::Running => VmState::Running,
         Phase::Hibernated => VmState::Hibernated,
@@ -566,7 +583,7 @@ fn machine_to_vm_info(machine: &Machine) -> Result<VmInfo, PgvxError> {
         .shape
         .nets()
         .find_map(|net| net.address.as_deref());
-    let private_ip = parse_net_ip(raw_ip, state, machine.id.as_str())?;
+    let private_ip = parse_net_ip(raw_ip, state, machine.id.as_str(), require_ip)?;
 
     let memory_mib = bytes_to_mib_u32(machine.shape.memory);
     let max_vcpus = machine
@@ -613,7 +630,12 @@ fn point_to_point_info(point: &Point) -> PointInfo {
     }
 }
 
-fn parse_net_ip(raw: Option<&str>, state: VmState, machine_id: &str) -> Result<IpAddr, PgvxError> {
+fn parse_net_ip(
+    raw: Option<&str>,
+    state: VmState,
+    machine_id: &str,
+    require_ip: bool,
+) -> Result<IpAddr, PgvxError> {
     match raw {
         Some(addr) => {
             let host = addr.split('/').next().unwrap_or(addr).trim();
@@ -623,10 +645,18 @@ fn parse_net_ip(raw: Option<&str>, state: VmState, machine_id: &str) -> Result<I
                 ))
             })
         }
-        None if state == VmState::Running => Err(PgvxError::Backend(format!(
+        None if state == VmState::Running && require_ip => Err(PgvxError::Backend(format!(
             "running machine '{machine_id}' has no assigned private IP address"
         ))),
-        None => Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        None => {
+            if state == VmState::Running {
+                tracing::warn!(
+                    machine_id = %machine_id,
+                    "running Virtax machine has no assigned private IP; reporting 0.0.0.0"
+                );
+            }
+            Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        }
     }
 }
 
@@ -669,16 +699,20 @@ mod tests {
     #[test]
     fn test_parse_net_ip_handles_plain_cidr_and_missing() {
         assert_eq!(
-            parse_net_ip(Some("10.88.0.5"), VmState::Running, "mch_1").unwrap(),
+            parse_net_ip(Some("10.88.0.5"), VmState::Running, "mch_1", true).unwrap(),
             IpAddr::V4(Ipv4Addr::new(10, 88, 0, 5))
         );
         assert_eq!(
-            parse_net_ip(Some("10.88.0.6/24"), VmState::Running, "mch_2").unwrap(),
+            parse_net_ip(Some("10.88.0.6/24"), VmState::Running, "mch_2", true).unwrap(),
             IpAddr::V4(Ipv4Addr::new(10, 88, 0, 6))
         );
-        assert!(parse_net_ip(None, VmState::Running, "mch_3").is_err());
+        assert!(parse_net_ip(None, VmState::Running, "mch_3", true).is_err());
         assert_eq!(
-            parse_net_ip(None, VmState::Hibernated, "mch_4").unwrap(),
+            parse_net_ip(None, VmState::Running, "mch_3", false).unwrap(),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            parse_net_ip(None, VmState::Hibernated, "mch_4", true).unwrap(),
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         );
     }
