@@ -287,8 +287,8 @@ impl ProxyState {
                         client.write_all(b"N").await.map_err(ReadPacketError::Io)?;
                         client.flush().await.map_err(ReadPacketError::Io)?;
                     }
-                    InitialPacket::CancelRequest { pid, secret } => {
-                        tracing::debug!(peer = %peer_addr, pid, secret, "closing connection on CancelRequest");
+                    InitialPacket::CancelRequest { pid, secret: _ } => {
+                        tracing::debug!(peer = %peer_addr, pid, "closing connection on CancelRequest");
                         return Ok(HandshakeOutcome::CloseCleanly);
                     }
                     InitialPacket::Startup(msg) => {

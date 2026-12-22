@@ -45,9 +45,9 @@ fi
 # 2. Linux kernel >= 6.17
 if [ "$os_name" = "Linux" ]; then
   kernel_raw="$(uname -r)"
-  kernel_base="${kernel_raw%%-*}"
-  IFS='.' read -r k_major k_minor _k_rest <<< "$kernel_base"
-  if [[ "$k_major" =~ ^[0-9]+$ && "$k_minor" =~ ^[0-9]+$ ]]; then
+  if [[ "$kernel_raw" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    k_major="${BASH_REMATCH[1]}"
+    k_minor="${BASH_REMATCH[2]}"
     if [ "$k_major" -gt 6 ] || { [ "$k_major" -eq 6 ] && [ "$k_minor" -ge 17 ]; }; then
       pass "Linux kernel ${kernel_raw} >= 6.17"
     else

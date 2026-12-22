@@ -525,3 +525,134 @@ async fn test_reaper_does_not_hibernate_branch_with_concurrent_wake() {
     r2.expect("wake w2");
     assert_eq!(mock.wake_count(&branch_w.vm_id), 1);
 }
+
+struct FailHibernateBackend {
+    inner: Arc<MockVirtaxBackend>,
+    fail_vm_id: String,
+}
+
+#[async_trait]
+impl VirtaxBackend for FailHibernateBackend {
+    async fn ensure_network(&self, name: &str) -> Result<String, PgvxError> {
+        self.inner.ensure_network(name).await
+    }
+    async fn create_postgres_vm(
+        &self,
+        name: &str,
+        network_id: &str,
+        image: &str,
+        size: VmSize,
+        pg_conf: &str,
+    ) -> Result<VmInfo, PgvxError> {
+        self.inner
+            .create_postgres_vm(name, network_id, image, size, pg_conf)
+            .await
+    }
+    async fn capture_point(&self, vm_id: &str, name: &str) -> Result<PointInfo, PgvxError> {
+        self.inner.capture_point(vm_id, name).await
+    }
+    async fn fork_from_point(
+        &self,
+        point_id: &str,
+        name: &str,
+        network_id: &str,
+    ) -> Result<VmInfo, PgvxError> {
+        self.inner.fork_from_point(point_id, name, network_id).await
+    }
+    async fn hibernate_vm(&self, vm_id: &str) -> Result<(), PgvxError> {
+        if vm_id == self.fail_vm_id {
+            return Err(PgvxError::Backend(format!("simulated hibernate failure for {vm_id}")));
+        }
+        self.inner.hibernate_vm(vm_id).await
+    }
+    async fn wake_vm(&self, vm_id: &str) -> Result<VmInfo, PgvxError> {
+        self.inner.wake_vm(vm_id).await
+    }
+    async fn resize_vm(
+        &self,
+        vm_id: &str,
+        vcpus: u32,
+        memory_mib: u32,
+    ) -> Result<VmInfo, PgvxError> {
+        self.inner.resize_vm(vm_id, vcpus, memory_mib).await
+    }
+    async fn exec_in_vm(&self, vm_id: &str, cmd: &[String]) -> Result<ExecResult, PgvxError> {
+        self.inner.exec_in_vm(vm_id, cmd).await
+    }
+    async fn get_vm(&self, vm_id: &str) -> Result<Option<VmInfo>, PgvxError> {
+        self.inner.get_vm(vm_id).await
+    }
+    async fn list_vms(&self) -> Result<Vec<VmInfo>, PgvxError> {
+        self.inner.list_vms().await
+    }
+    async fn list_points(&self) -> Result<Vec<PointInfo>, PgvxError> {
+        self.inner.list_points().await
+    }
+    async fn delete_vm(&self, vm_id: &str, remove_disks: bool) -> Result<(), PgvxError> {
+        self.inner.delete_vm(vm_id, remove_disks).await
+    }
+    async fn delete_point(&self, point_id: &str) -> Result<(), PgvxError> {
+        self.inner.delete_point(point_id).await
+    }
+}
+
+#[tokio::test]
+async fn test_idle_reaper_continues_after_single_branch_hibernate_error() {
+    let mock = Arc::new(MockVirtaxBackend::new());
+    let store = Store::open_in_memory().expect("open store");
+    let setup_controller = ClusterController::new(PgvxConfig::default(), mock.clone(), store.clone());
+
+    setup_controller.init_cluster().await.expect("init main");
+    let mut older = setup_controller
+        .create_branch("older", "main", Some(60))
+        .await
+        .expect("create older");
+    let mut newer = setup_controller
+        .create_branch("newer", "main", Some(60))
+        .await
+        .expect("create newer");
+
+    let now = Utc::now();
+    let stale = (now - Duration::seconds(600)).to_rfc3339();
+    let fresh = (now - Duration::seconds(10)).to_rfc3339();
+    older.created_at = (now - Duration::seconds(1200)).to_rfc3339();
+    older.last_active_at = stale.clone();
+    newer.created_at = (now - Duration::seconds(600)).to_rfc3339();
+    newer.last_active_at = stale;
+    store.upsert_branch(&older).unwrap();
+    store.upsert_branch(&newer).unwrap();
+    store.touch_branch_activity("main", &fresh).unwrap();
+
+    let failing_backend = Arc::new(FailHibernateBackend {
+        inner: mock.clone(),
+        fail_vm_id: older.vm_id.clone(),
+    });
+    let controller = ClusterController::new(PgvxConfig::default(), failing_backend, store.clone());
+
+    let hibernated = controller
+        .run_idle_reaper_tick(now)
+        .await
+        .expect("reaper must not abort on single branch error");
+    assert_eq!(hibernated, vec!["newer".to_string()]);
+
+    assert_eq!(
+        store.get_branch("older").unwrap().unwrap().state,
+        VmState::Running
+    );
+    assert_eq!(
+        mock.get_vm(&older.vm_id).await.unwrap().unwrap().state,
+        VmState::Running
+    );
+    assert_eq!(
+        store.get_branch("newer").unwrap().unwrap().state,
+        VmState::Hibernated
+    );
+    assert_eq!(
+        mock.get_vm(&newer.vm_id).await.unwrap().unwrap().state,
+        VmState::Hibernated
+    );
+    assert_eq!(
+        store.get_branch("main").unwrap().unwrap().state,
+        VmState::Running
+    );
+}

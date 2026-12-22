@@ -9,9 +9,9 @@ use crate::backend::{VirtaxBackend, VmInfo, VmSize, VmState};
 use crate::error::PgvxError;
 
 const SCHEMA_SQL: &str = r#"
+PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS branches (
     name TEXT PRIMARY KEY,

@@ -322,6 +322,37 @@ async fn test_lab_cleans_up_all_variant_vms_on_migration_error() {
     assert!(table.contains("ERR:"), "table:\n{table}");
 }
 
+#[test]
+fn test_format_lab_table_collapses_multiline_error() {
+    use pgvx::lab::{LabRunReport, VariantResult};
+
+    let report = LabRunReport {
+        run_id: "run-1".to_string(),
+        source_branch: "main".to_string(),
+        point_id: "pt-1".to_string(),
+        total_wall_ms: 12.5,
+        variants: vec![VariantResult {
+            name: "broken".to_string(),
+            vm_id: "vm-1".to_string(),
+            ddl_ms: None,
+            explain: None,
+            ram_delta_mib: None,
+            error: Some("ERROR: syntax error\nLINE 1: BAD\t\tSQL\r\nDETAIL: bad token".to_string()),
+        }],
+    };
+
+    let table = format_lab_table(&report);
+    let broken_line = table
+        .lines()
+        .find(|line| line.starts_with("broken"))
+        .expect("broken row present");
+    assert!(
+        broken_line.contains("ERR: ERROR: syntax error LINE 1: BAD SQL DETAIL: bad token"),
+        "expected collapsed error in row, got: {broken_line}"
+    );
+    assert_eq!(table.lines().count(), 4, "expected header + title + sep + 1 row:\n{table}");
+}
+
 #[tokio::test]
 async fn test_lab_keep_vms_and_explicit_point_id() {
     let (lab, controller, mock, _store, _main_vm_id) = setup_lab().await;

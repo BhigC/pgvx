@@ -249,7 +249,10 @@ pub fn format_lab_table(report: &LabRunReport) -> String {
                 .unwrap_or_else(|| "-".to_string());
             let status = match &v.error {
                 None => "ok".to_string(),
-                Some(err) => format!("ERR: {err}"),
+                Some(err) => {
+                    let collapsed = err.split_whitespace().collect::<Vec<_>>().join(" ");
+                    format!("ERR: {collapsed}")
+                }
             };
             [v.name.clone(), ddl, query, plan, hit, read, ratio, ram, status]
         })

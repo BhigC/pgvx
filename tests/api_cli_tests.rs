@@ -400,3 +400,64 @@ async fn test_bench_suite_produces_markdown_report_on_mock() {
     assert!(md.contains("Live Resize"), "md:\n{md}");
     assert!(md.contains("95.0%"), "md:\n{md}");
 }
+
+#[test]
+fn test_format_bench_markdown_sanitizes_multiline_and_pipe_cold_error() {
+    use pgvx::bench::{BenchReport, FanoutResult, ResizeResult, WakeResult, WarmVsColdResult};
+
+    let report = BenchReport {
+        warm_vs_cold: WarmVsColdResult {
+            warm_fork_ms: 10.0,
+            warm_latency_ms: 2.0,
+            warm_explain: None,
+            cold_boot_ms: 100.0,
+            cold_latency_ms: 0.0,
+            cold_explain: None,
+            cold_error: Some("ERROR: bad | token\nLINE 1: SELECT 1\t| fail".to_string()),
+        },
+        fanout: FanoutResult {
+            requested: 0,
+            succeeded: 0,
+            failed: 0,
+            total_wall_ms: 0.0,
+            per_vm_ms: vec![],
+            p50_ms: 0.0,
+            p95_ms: 0.0,
+            total_rss_mib: 0,
+            avg_rss_mib: 0.0,
+            errors: vec![],
+        },
+        wake: WakeResult {
+            vm_id: "vm-1".to_string(),
+            hibernate_ms: 5.0,
+            wake_ms: 8.0,
+            query_ms: 1.0,
+            first_query_explain: None,
+        },
+        resize: ResizeResult {
+            vm_id: "vm-1".to_string(),
+            from_vcpus: 2,
+            from_memory_mib: 2048,
+            to_vcpus: 4,
+            to_memory_mib: 4096,
+            resize_ms: 3.0,
+            reload_ms: 1.0,
+            post_resize_query_ms: 1.0,
+            post_resize_explain: None,
+        },
+    };
+
+    let md = format_bench_markdown(&report);
+    let cold_line = md
+        .lines()
+        .find(|line| line.starts_with("| Cold start |"))
+        .expect("cold start row present");
+    assert!(
+        cold_line.contains("ERROR: bad \\| token LINE 1: SELECT 1 \\| fail"),
+        "expected sanitized cold_status in row, got: {cold_line}"
+    );
+    assert!(
+        !cold_line.contains("bad | token"),
+        "raw pipe must be escaped, got: {cold_line}"
+    );
+}

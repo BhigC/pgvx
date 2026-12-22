@@ -197,6 +197,9 @@ impl ClusterController {
         branch: &str,
         point_id: &str,
     ) -> Result<BranchRecord, PgvxError> {
+        let lock = self.branch_lock(branch);
+        let _guard = lock.lock().await;
+
         let old_branch = self
             .store
             .get_branch(branch)?
@@ -381,8 +384,17 @@ impl ClusterController {
                 continue;
             }
 
-            self.hibernate_locked(&current).await?;
-            hibernated.push(current.name);
+            match self.hibernate_locked(&current).await {
+                Ok(()) => hibernated.push(current.name),
+                Err(err) => {
+                    tracing::warn!(
+                        branch = %current.name,
+                        error = %err,
+                        "idle reaper failed to hibernate branch"
+                    );
+                    continue;
+                }
+            }
         }
 
         Ok(hibernated)

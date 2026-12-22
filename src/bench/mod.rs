@@ -429,7 +429,14 @@ pub fn format_bench_markdown(report: &BenchReport) -> String {
         report.warm_vs_cold.warm_latency_ms,
         fmt_hit_ratio(&report.warm_vs_cold.warm_explain),
     );
-    let cold_status = report.warm_vs_cold.cold_error.as_deref().unwrap_or("ok");
+    let cold_status = match report.warm_vs_cold.cold_error.as_deref() {
+        None => "ok".to_string(),
+        Some(err) => err
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('|', "\\|"),
+    };
     let _ = writeln!(
         out,
         "| Cold start | {:.2} | {:.2} | {} | {} |\n",

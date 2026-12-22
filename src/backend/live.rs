@@ -24,10 +24,19 @@ const MIB_BYTES: u64 = 1024 * 1024;
 const PRIMARY_NET_NAME: &str = "main";
 
 /// Live `VirtaxBackend` implementation backed by the `virtax` v0.1.18 Rust SDK.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LiveVirtaxBackend {
     client: Client,
     postgres_password: String,
+}
+
+impl std::fmt::Debug for LiveVirtaxBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveVirtaxBackend")
+            .field("client", &self.client)
+            .field("postgres_password", &"<redacted>")
+            .finish()
+    }
 }
 
 impl LiveVirtaxBackend {

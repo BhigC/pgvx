@@ -6,7 +6,7 @@
 
 `pgvx` was built during the Virtax Holiday Hackathon (22 Dec 2026 to 2 Jan 2027). Everything in this repository is new work for the hackathon:
 
-- `src/pgwire/`: bounds-checked Postgres initial packet parser (`SSLRequest`, `CancelRequest`, `StartupMessage`), branch extraction from `options=-c branch=<name>` or database/user suffixes, and an async TCP proxy (`PgProxy`) with single-flight wake coalescing.
+- `src/pgwire/`: bounds-checked Postgres initial packet parser (`SSLRequest`, `CancelRequest`, `StartupMessage`), branch extraction from `user.<branch>` or `options` (`-c branch=<name>` / `--branch=<name>`), and an async TCP proxy (`PgProxy`) with single-flight wake coalescing.
 - `src/store/`: WAL-mode SQLite metadata store for branches, points, and migration lab history, plus startup reconciliation against live Virtax VM state.
 - `src/cluster/`: `ClusterController` managing init, fork, point capture, rollback, hibernate, wake, live resize, idle reaping, and `postgresql.conf` rendering.
 - `src/lab/`: parallel `MigrationLab` fanning competing DDL migrations out across warm forks of one `Point` and parsing `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` metrics.
@@ -17,8 +17,8 @@
 
 ## How `pgvx` Uses Virtax Under the Hood
 
-- **Private networking (`client.networks()`):** `ensure_network` reuses or creates one managed Virtax private network (`pgvx-net` by default). Each branch microVM attaches its `main` interface to that network and receives a private IPv4 address used by `PgProxy`.
-- **OCI microVM bootstrap (`disks().from_image`, `machines().create_oci`, `MachineHandle::fs`):** `create_postgres_vm` builds a boot disk from `docker.io/library/postgres:17`, starts the VM with `Size::new(...).most(...)` so live resize stays bounded, and uses `MachineHandle::fs().user("0").write(...)` to write `/etc/postgresql/pgvx.conf` (short TCP keepalives, `pg_stat_statements`, memory settings, and `max_worker_processes` sized for `max_vcpus`) plus `/docker-entrypoint-initdb.d/00-pgvx.sh`. The bootstrap command waits for both files, executes `docker-entrypoint.sh postgres`, and `pgvx` waits until `pg_isready -h 127.0.0.1 -p 5432 -U postgres` exits `0`.
+- **Private networking (`client.networks()`):** `ensure_network` reuses or creates one managed Virtax eBPF private network (`pgvx-net` by default). Each branch microVM attaches its `main` interface to that network and receives a private IPv4 address used by `PgProxy`.
+- **OCI microVM bootstrap (`disks().from_image`, `machines().create_oci`, `MachineHandle::fs`):** `create_postgres_vm` builds a boot disk from `docker.io/library/postgres:17`, starts the VM with `Size::new(...).most(...)` so live resize stays bounded, and uses `MachineHandle::fs().user("0").write(...)` to write `/etc/postgresql/pgvx.conf` (short TCP keepalives, `pg_stat_statements`, memory settings, and `max_worker_processes` sized for `max_vcpus.max(vcpus).max(8)`) plus `/docker-entrypoint-initdb.d/00-pgvx.sh`. The bootstrap command waits for both files, executes `docker-entrypoint.sh postgres`, and `pgvx` waits until `pg_isready -h 127.0.0.1 -p 5432 -U postgres` exits `0`.
 - **Warm copy-on-write `Point`s (`MachineHandle::capture`, `PointHandle::boot_disk`, `machines().create_from_point`):** Forking and rollback capture or reuse a ready `Point`, copy its boot disk, and start a new microVM on the same private network. Right after booting from a warm RAM snapshot, `pgvx` executes `pg_terminate_backend` over `MachineHandle::exec` against inherited TCP client backends (`backend_type = 'client backend' AND pid <> pg_backend_pid() AND client_addr IS NOT NULL`) so forked branches do not inherit the parent's dead sockets.
 - **Hibernate and wake (`MachineHandle::hibernate`, `MachineHandle::wake`):** The idle reaper hibernates running branches past `idle_timeout_secs` when active connection count is zero. When a client connects through `PgProxy`, concurrent connections for the same branch coalesce onto a single `wake` call before forwarding the stripped `StartupMessage`.
 - **Live resize (`MachineHandle::resize` + `pg_reload_conf()`):** Running branches resize CPU and memory in place (Virtax requires memory updates in 128 MiB steps from initial size, within `max_vcpus` and `max_memory_mib`). `pgvx` then runs `ALTER SYSTEM` statements plus `SELECT pg_reload_conf();` over `MachineHandle::exec` without restarting Postgres.
@@ -55,6 +55,7 @@ cargo run -- --mock branch list
 | `PGVX_POSTGRES_PASSWORD` | No | `postgres` | Password passed to `POSTGRES_PASSWORD` for new Postgres microVMs |
 | `PGVX_LISTEN_ADDR` | No | `0.0.0.0:5432` | Postgres TCP proxy listen address |
 | `PGVX_API_ADDR` | No | `127.0.0.1:7432` | Axum HTTP control API listen address |
+| `PGVX_API` | No | none | Optional running daemon control API base URL (for example `http://127.0.0.1:7432`) |
 | `PGVX_DB` | No | `pgvx.db` | Path to the WAL-mode SQLite metadata store |
 | `PGVX_NETWORK` | No | `pgvx-net` | Managed Virtax private network name |
 | `PGVX_IMAGE` | No | `docker.io/library/postgres:17` | OCI image used for Postgres boot disks |
