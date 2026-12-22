@@ -1,5 +1,7 @@
 use crate::error::PgvxError;
 
+pub mod proxy;
+
 /// Maximum permitted length in bytes for an initial Postgres startup/control packet.
 pub const MAX_STARTUP_BYTES: usize = 10_000;
 
