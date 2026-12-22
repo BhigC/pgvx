@@ -1,9 +1,10 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
 use pgvx::backend::mock::MockVirtaxBackend;
-use pgvx::backend::{VirtaxBackend, VmSize, VmState};
+use pgvx::backend::{ExecResult, PointInfo, VirtaxBackend, VmInfo, VmSize, VmState};
 use pgvx::cluster::postgres::{
     render_postgresql_conf, sql_reload_for_size, sql_terminate_orphaned_backends,
 };
@@ -12,6 +13,7 @@ use pgvx::config::PgvxConfig;
 use pgvx::error::PgvxError;
 use pgvx::pgwire::proxy::BranchResolver;
 use pgvx::store::Store;
+use tokio::sync::Notify;
 
 fn make_controller() -> (ClusterController, Arc<MockVirtaxBackend>, Store) {
     let config = PgvxConfig::default();
@@ -189,7 +191,7 @@ async fn test_idle_reaper_hibernates_only_idle_branches_past_ttl() {
         .expect("create b");
 
     let now = Utc::now();
-    let stale = (now - Duration::seconds(120)).to_rfc3339();
+    let stale = (now - Duration::seconds(600)).to_rfc3339();
     let fresh = (now - Duration::seconds(10)).to_rfc3339();
 
     store.touch_branch_activity("main", &fresh).unwrap();
@@ -314,4 +316,212 @@ async fn test_resolve_and_wake_hibernated_branch_updates_store() {
         store.get_branch("main").unwrap().unwrap().state,
         VmState::Running
     );
+}
+
+#[tokio::test]
+async fn test_resize_rejects_hibernated_branch_without_mutating_size() {
+    let (controller, mock, store) = make_controller();
+    let main = controller.init_cluster().await.expect("init main");
+    controller
+        .hibernate_branch("main")
+        .await
+        .expect("hibernate main");
+
+    let err = controller
+        .resize_branch("main", 4, 4096)
+        .await
+        .expect_err("resize on hibernated branch must fail");
+    assert!(
+        matches!(err, PgvxError::Backend(ref msg) if msg.contains("must be running to live-resize")),
+        "expected Backend error mentioning live-resize, got {err:?}"
+    );
+
+    let stored = store.get_branch("main").unwrap().expect("main in store");
+    assert_eq!(stored.size.vcpus, 2);
+    assert_eq!(stored.size.memory_mib, 2048);
+    assert_eq!(stored.state, VmState::Hibernated);
+
+    let vm = mock.get_vm(&main.vm_id).await.unwrap().expect("vm in mock");
+    assert_eq!(vm.size.vcpus, 2);
+    assert_eq!(vm.size.memory_mib, 2048);
+
+    assert!(
+        mock.exec_history().is_empty(),
+        "expected no exec_in_vm calls when rejecting hibernated resize"
+    );
+}
+
+#[tokio::test]
+async fn test_wake_branch_refreshes_last_active_at_when_running() {
+    let (controller, _mock, store) = make_controller();
+    controller.init_cluster().await.expect("init main");
+
+    let stale = (Utc::now() - Duration::seconds(600)).to_rfc3339();
+    store.touch_branch_activity("main", &stale).unwrap();
+
+    let woken = controller
+        .wake_branch("main")
+        .await
+        .expect("wake running main");
+    let refreshed = DateTime::parse_from_rfc3339(&woken.last_active_at)
+        .unwrap()
+        .with_timezone(&Utc);
+    let stale_dt = DateTime::parse_from_rfc3339(&stale)
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(
+        refreshed > stale_dt,
+        "expected refreshed timestamp > stale ({refreshed} vs {stale_dt})"
+    );
+    assert_eq!(
+        store.get_branch("main").unwrap().unwrap().last_active_at,
+        woken.last_active_at
+    );
+
+    let hibernated = controller
+        .run_idle_reaper_tick(Utc::now())
+        .await
+        .expect("reaper tick");
+    assert!(
+        hibernated.is_empty(),
+        "branch refreshed by wake_branch must not be immediately hibernated"
+    );
+}
+
+struct PauseHibernateBackend {
+    inner: Arc<MockVirtaxBackend>,
+    target_vm_id: String,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl VirtaxBackend for PauseHibernateBackend {
+    async fn ensure_network(&self, name: &str) -> Result<String, PgvxError> {
+        self.inner.ensure_network(name).await
+    }
+    async fn create_postgres_vm(
+        &self,
+        name: &str,
+        network_id: &str,
+        image: &str,
+        size: VmSize,
+        pg_conf: &str,
+    ) -> Result<VmInfo, PgvxError> {
+        self.inner
+            .create_postgres_vm(name, network_id, image, size, pg_conf)
+            .await
+    }
+    async fn capture_point(&self, vm_id: &str, name: &str) -> Result<PointInfo, PgvxError> {
+        self.inner.capture_point(vm_id, name).await
+    }
+    async fn fork_from_point(
+        &self,
+        point_id: &str,
+        name: &str,
+        network_id: &str,
+    ) -> Result<VmInfo, PgvxError> {
+        self.inner.fork_from_point(point_id, name, network_id).await
+    }
+    async fn hibernate_vm(&self, vm_id: &str) -> Result<(), PgvxError> {
+        if vm_id == self.target_vm_id {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.inner.hibernate_vm(vm_id).await
+    }
+    async fn wake_vm(&self, vm_id: &str) -> Result<VmInfo, PgvxError> {
+        self.inner.wake_vm(vm_id).await
+    }
+    async fn resize_vm(
+        &self,
+        vm_id: &str,
+        vcpus: u32,
+        memory_mib: u32,
+    ) -> Result<VmInfo, PgvxError> {
+        self.inner.resize_vm(vm_id, vcpus, memory_mib).await
+    }
+    async fn exec_in_vm(&self, vm_id: &str, cmd: &[String]) -> Result<ExecResult, PgvxError> {
+        self.inner.exec_in_vm(vm_id, cmd).await
+    }
+    async fn get_vm(&self, vm_id: &str) -> Result<Option<VmInfo>, PgvxError> {
+        self.inner.get_vm(vm_id).await
+    }
+    async fn list_vms(&self) -> Result<Vec<VmInfo>, PgvxError> {
+        self.inner.list_vms().await
+    }
+    async fn list_points(&self) -> Result<Vec<PointInfo>, PgvxError> {
+        self.inner.list_points().await
+    }
+    async fn delete_vm(&self, vm_id: &str, remove_disks: bool) -> Result<(), PgvxError> {
+        self.inner.delete_vm(vm_id, remove_disks).await
+    }
+    async fn delete_point(&self, point_id: &str) -> Result<(), PgvxError> {
+        self.inner.delete_point(point_id).await
+    }
+}
+
+#[tokio::test]
+async fn test_reaper_does_not_hibernate_branch_with_concurrent_wake() {
+    let mock = Arc::new(MockVirtaxBackend::new().with_wake_delay(std::time::Duration::from_millis(40)));
+    let store = Store::open_in_memory().expect("open store");
+    let setup_controller = ClusterController::new(PgvxConfig::default(), mock.clone(), store.clone());
+
+    let main = setup_controller.init_cluster().await.expect("init main");
+    let branch_z = setup_controller
+        .create_branch("z", "main", Some(60))
+        .await
+        .expect("create z");
+    let branch_w = setup_controller
+        .create_branch("w", "main", Some(60))
+        .await
+        .expect("create w");
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let hooked = Arc::new(PauseHibernateBackend {
+        inner: mock.clone(),
+        target_vm_id: main.vm_id.clone(),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let controller = ClusterController::new(PgvxConfig::default(), hooked, store.clone());
+
+    let now = Utc::now();
+    let stale = (now - Duration::seconds(600)).to_rfc3339();
+    store.touch_branch_activity("main", &stale).unwrap();
+    store.touch_branch_activity("z", &stale).unwrap();
+    store.touch_branch_activity("w", &stale).unwrap();
+    controller.hibernate_branch("w").await.expect("hibernate w");
+
+    // Start reaper; it snapshots both "main" and "z" as stale with 0 active conns,
+    // then pauses inside hibernate_vm("main").
+    let reaper_controller = controller.clone();
+    let reaper_task = tokio::spawn(async move { reaper_controller.run_idle_reaper_tick(now).await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+        .await
+        .expect("reaper paused inside hibernate_vm(main)");
+    // Before reaper reaches "z", a concurrent wake_branch refreshes "z"'s timestamp.
+    controller.wake_branch("z").await.expect("concurrent wake z");
+    release.notify_one();
+
+    let hibernated = reaper_task.await.unwrap().expect("reaper result");
+    assert_eq!(hibernated, vec!["main".to_string()]);
+    assert_eq!(
+        store.get_branch("z").unwrap().unwrap().state,
+        VmState::Running
+    );
+    assert_eq!(
+        mock.get_vm(&branch_z.vm_id).await.unwrap().unwrap().state,
+        VmState::Running
+    );
+
+    // Concurrent wake_branch calls on hibernated branch "w" coalesce to a single wake_vm call.
+    let w1 = controller.clone();
+    let w2 = controller.clone();
+    let (r1, r2) = tokio::join!(w1.wake_branch("w"), w2.wake_branch("w"));
+    r1.expect("wake w1");
+    r2.expect("wake w2");
+    assert_eq!(mock.wake_count(&branch_w.vm_id), 1);
 }

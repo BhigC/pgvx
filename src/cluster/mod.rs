@@ -5,8 +5,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
-use tokio::sync::OnceCell;
+use chrono::{DateTime, TimeDelta, Utc};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use uuid::Uuid;
 
 use crate::backend::{VirtaxBackend, VmState};
@@ -29,6 +29,7 @@ pub struct ClusterController {
     backend: Arc<dyn VirtaxBackend>,
     store: Store,
     active_conns: Arc<Mutex<HashMap<String, usize>>>,
+    branch_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
     network_id: Arc<OnceCell<String>>,
 }
 
@@ -39,6 +40,7 @@ impl ClusterController {
             backend,
             store,
             active_conns: Arc::new(Mutex::new(HashMap::new())),
+            branch_locks: Arc::new(Mutex::new(HashMap::new())),
             network_id: Arc::new(OnceCell::new()),
         }
     }
@@ -135,6 +137,9 @@ impl ClusterController {
     }
 
     pub async fn delete_branch(&self, name: &str) -> Result<(), PgvxError> {
+        let lock = self.branch_lock(name);
+        let _guard = lock.lock().await;
+
         let branch = self
             .store
             .get_branch(name)?
@@ -143,6 +148,16 @@ impl ClusterController {
         self.backend.delete_vm(&branch.vm_id, true).await?;
         self.store.delete_branch(name)?;
         self.lock_active_conns().remove(name);
+        let mut locks = self
+            .branch_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if locks
+            .get(name)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &lock) && Arc::strong_count(existing) == 2)
+        {
+            locks.remove(name);
+        }
         Ok(())
     }
 
@@ -235,6 +250,9 @@ impl ClusterController {
     }
 
     pub async fn hibernate_branch(&self, branch: &str) -> Result<(), PgvxError> {
+        let lock = self.branch_lock(branch);
+        let _guard = lock.lock().await;
+
         let branch_rec = self
             .store
             .get_branch(branch)?
@@ -244,23 +262,22 @@ impl ClusterController {
             return Ok(());
         }
 
-        self.backend.hibernate_vm(&branch_rec.vm_id).await?;
-        self.store.update_branch_runtime(
-            &branch_rec.name,
-            &branch_rec.private_ip,
-            VmState::Hibernated,
-            &branch_rec.size,
-        )?;
-        Ok(())
+        self.hibernate_locked(&branch_rec).await
     }
 
     pub async fn wake_branch(&self, branch: &str) -> Result<BranchRecord, PgvxError> {
+        let lock = self.branch_lock(branch);
+        let _guard = lock.lock().await;
+
         let mut branch_rec = self
             .store
             .get_branch(branch)?
             .ok_or_else(|| PgvxError::BranchNotFound(branch.to_string()))?;
 
         if branch_rec.state == VmState::Running {
+            let now = Utc::now().to_rfc3339();
+            self.store.touch_branch_activity(&branch_rec.name, &now)?;
+            branch_rec.last_active_at = now;
             return Ok(branch_rec);
         }
 
@@ -284,6 +301,9 @@ impl ClusterController {
         vcpus: u32,
         memory_mib: u32,
     ) -> Result<BranchRecord, PgvxError> {
+        let lock = self.branch_lock(branch);
+        let _guard = lock.lock().await;
+
         let mut branch_rec = self
             .store
             .get_branch(branch)?
@@ -301,6 +321,12 @@ impl ClusterController {
                 max_vcpus: branch_rec.size.max_vcpus,
                 max_memory_mib: branch_rec.size.max_memory_mib,
             });
+        }
+        if branch_rec.state != VmState::Running {
+            return Err(PgvxError::Backend(format!(
+                "branch '{branch}' must be running to live-resize (current state: {:?})",
+                branch_rec.state
+            )));
         }
 
         let vm = self
@@ -339,34 +365,47 @@ impl ClusterController {
         let mut hibernated = Vec::new();
 
         for branch in branches {
-            if branch.state != VmState::Running {
-                continue;
-            }
-            let last_active = match DateTime::parse_from_rfc3339(&branch.last_active_at) {
-                Ok(dt) => dt.with_timezone(&Utc),
-                Err(err) => {
-                    tracing::warn!(
-                        branch = %branch.name,
-                        last_active_at = %branch.last_active_at,
-                        error = %err,
-                        "skipping branch with unparseable last_active_at"
-                    );
-                    continue;
-                }
-            };
-            let ttl = i64::try_from(branch.idle_timeout_secs).unwrap_or(i64::MAX);
-            if now.signed_duration_since(last_active).num_seconds() < ttl {
-                continue;
-            }
-            if self.active_conn_count(&branch.name) > 0 {
+            if !is_idle_candidate(&branch, now) || self.active_conn_count(&branch.name) > 0 {
                 continue;
             }
 
-            self.hibernate_branch(&branch.name).await?;
-            hibernated.push(branch.name);
+            let lock = self.branch_lock(&branch.name);
+            let _guard = lock.lock().await;
+
+            // Re-read branch state, activity timestamp, and active conns under the lock
+            // so a concurrent wake_branch or record_activity cannot race with hibernate_vm.
+            let Some(current) = self.store.get_branch(&branch.name)? else {
+                continue;
+            };
+            if !is_idle_candidate(&current, now) || self.active_conn_count(&current.name) > 0 {
+                continue;
+            }
+
+            self.hibernate_locked(&current).await?;
+            hibernated.push(current.name);
         }
 
         Ok(hibernated)
+    }
+
+    async fn hibernate_locked(&self, branch_rec: &BranchRecord) -> Result<(), PgvxError> {
+        self.backend.hibernate_vm(&branch_rec.vm_id).await?;
+        self.store.update_branch_runtime(
+            &branch_rec.name,
+            &branch_rec.private_ip,
+            VmState::Hibernated,
+            &branch_rec.size,
+        )?;
+        Ok(())
+    }
+
+    fn branch_lock(&self, branch: &str) -> Arc<AsyncMutex<()>> {
+        self.branch_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(branch.to_string())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
     }
 
     async fn ensure_network(&self) -> Result<String, PgvxError> {
@@ -435,6 +474,30 @@ impl BranchResolver for ClusterController {
             );
         }
     }
+}
+
+fn is_idle_candidate(branch: &BranchRecord, now: DateTime<Utc>) -> bool {
+    if branch.state != VmState::Running {
+        return false;
+    }
+    let last_active = match DateTime::parse_from_rfc3339(&branch.last_active_at) {
+        Ok(dt) => dt.with_timezone(&Utc),
+        Err(err) => {
+            tracing::warn!(
+                branch = %branch.name,
+                last_active_at = %branch.last_active_at,
+                error = %err,
+                "skipping branch with unparseable last_active_at"
+            );
+            return false;
+        }
+    };
+    let elapsed = now.signed_duration_since(last_active);
+    if elapsed < TimeDelta::zero() {
+        return false;
+    }
+    let ttl = i64::try_from(branch.idle_timeout_secs).unwrap_or(i64::MAX);
+    elapsed.num_seconds() >= ttl
 }
 
 fn validate_branch_name(name: &str) -> Result<(), PgvxError> {
