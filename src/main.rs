@@ -26,6 +26,7 @@ const IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(10);
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
@@ -358,15 +359,15 @@ async fn run_branch_via_api(base_url: &str, action: BranchAction) -> Result<(), 
             http_request(base_url, "POST", "/v1/branches", Some(&body)).await?
         }
         BranchAction::Delete { name } => {
-            let path = format!("/v1/branches/{name}");
+            let path = format!("/v1/branches/{}", encode_path_segment(&name));
             http_request(base_url, "DELETE", &path, None).await?
         }
         BranchAction::Hibernate { name } => {
-            let path = format!("/v1/branches/{name}/hibernate");
+            let path = format!("/v1/branches/{}/hibernate", encode_path_segment(&name));
             http_request(base_url, "POST", &path, None).await?
         }
         BranchAction::Wake { name } => {
-            let path = format!("/v1/branches/{name}/wake");
+            let path = format!("/v1/branches/{}/wake", encode_path_segment(&name));
             http_request(base_url, "POST", &path, None).await?
         }
         BranchAction::Resize {
@@ -374,12 +375,12 @@ async fn run_branch_via_api(base_url: &str, action: BranchAction) -> Result<(), 
             vcpus,
             memory_mib,
         } => {
-            let path = format!("/v1/branches/{name}/resize");
+            let path = format!("/v1/branches/{}/resize", encode_path_segment(&name));
             let body = json!({ "vcpus": vcpus, "memory_mib": memory_mib }).to_string();
             http_request(base_url, "POST", &path, Some(&body)).await?
         }
         BranchAction::Rollback { name, point } => {
-            let path = format!("/v1/branches/{name}/rollback");
+            let path = format!("/v1/branches/{}/rollback", encode_path_segment(&name));
             let body = json!({ "point_id": point }).to_string();
             http_request(base_url, "POST", &path, Some(&body)).await?
         }
@@ -476,6 +477,20 @@ async fn http_request(
     Ok(decoded_body)
 }
 
+fn encode_path_segment(segment: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, PgvxError> {
     let mut out = Vec::new();
     loop {
@@ -492,11 +507,14 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, PgvxError> {
         if size == 0 {
             break;
         }
-        if after_size.len() < size + 2 || &after_size[size..size + 2] != b"\r\n" {
+        let end = size
+            .checked_add(2)
+            .ok_or_else(|| PgvxError::Backend("truncated chunked HTTP body".to_string()))?;
+        if after_size.len() < end || &after_size[size..end] != b"\r\n" {
             return Err(PgvxError::Backend("truncated chunked HTTP body".to_string()));
         }
         out.extend_from_slice(&after_size[..size]);
-        rest = &after_size[size + 2..];
+        rest = &after_size[end..];
     }
     Ok(out)
 }
@@ -504,4 +522,42 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, PgvxError> {
 fn print_json<T: Serialize>(value: &T) -> Result<(), PgvxError> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_chunked, encode_path_segment};
+
+    #[test]
+    fn test_encode_path_segment_rfc3986() {
+        assert_eq!(
+            encode_path_segment("AZaz09-._~"),
+            "AZaz09-._~"
+        );
+        assert_eq!(
+            encode_path_segment("feat/a b?x=1#y%20"),
+            "feat%2Fa%20b%3Fx%3D1%23y%2520"
+        );
+        assert_eq!(encode_path_segment("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn test_decode_chunked_valid_and_split_utf8() {
+        let raw = b"1\r\n\xC3\r\n1\r\n\xA9\r\n0\r\n\r\n";
+        let decoded = decode_chunked(raw).expect("decode split utf8 chunks");
+        assert_eq!(String::from_utf8(decoded).expect("utf8"), "é");
+    }
+
+    #[test]
+    fn test_decode_chunked_rejects_huge_and_malformed_sizes() {
+        let overflow_hex = format!("{:x}\r\nab\r\n0\r\n\r\n", usize::MAX);
+        assert!(decode_chunked(overflow_hex.as_bytes()).is_err());
+
+        let almost_max_hex = format!("{:x}\r\nab\r\n0\r\n\r\n", usize::MAX - 1);
+        assert!(decode_chunked(almost_max_hex.as_bytes()).is_err());
+
+        assert!(decode_chunked(b"4\r\nab\r\n0\r\n\r\n").is_err());
+        assert!(decode_chunked(b"2\r\nabXX0\r\n\r\n").is_err());
+        assert!(decode_chunked(b"zz\r\n\r\n").is_err());
+    }
 }
