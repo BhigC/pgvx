@@ -5,6 +5,7 @@ use chrono::Utc;
 use clap::Parser;
 use pgvx::api::{AppState, MetricsRegistry, build_router};
 use pgvx::backend::VirtaxBackend;
+use pgvx::backend::live::LiveVirtaxBackend;
 use pgvx::backend::mock::MockVirtaxBackend;
 use pgvx::bench::{BenchSuite, format_bench_markdown};
 use pgvx::cli::{BenchCmd, BranchAction, Cli, Command, LabAction, PointAction};
@@ -43,20 +44,20 @@ async fn run(cli: Cli) -> Result<(), PgvxError> {
     let config = cli.to_config();
     match cli.command {
         Command::Init => {
-            let backend = build_backend(cli.mock)?;
+            let backend = build_backend(cli.mock).await?;
             let store = Store::open(&config.db_path)?;
             let controller = ClusterController::new(config, backend, store);
             let branch = controller.init_cluster().await?;
             print_json(&branch)?;
         }
         Command::Daemon => {
-            let backend = build_backend(cli.mock)?;
+            let backend = build_backend(cli.mock).await?;
             run_daemon(config, backend).await?;
         }
         Command::Branch(cmd) => match cli.api {
             Some(base_url) => run_branch_via_api(&base_url, cmd.action).await?,
             None => {
-                let backend = build_backend(cli.mock)?;
+                let backend = build_backend(cli.mock).await?;
                 let store = Store::open(&config.db_path)?;
                 let controller = ClusterController::new(config, backend, store.clone());
                 run_branch_local(controller, store, cmd.action).await?;
@@ -65,7 +66,7 @@ async fn run(cli: Cli) -> Result<(), PgvxError> {
         Command::Point(cmd) => match cli.api {
             Some(base_url) => run_point_via_api(&base_url, cmd.action).await?,
             None => {
-                let backend = build_backend(cli.mock)?;
+                let backend = build_backend(cli.mock).await?;
                 let store = Store::open(&config.db_path)?;
                 let controller = ClusterController::new(config, backend, store.clone());
                 run_point_local(controller, store, cmd.action).await?;
@@ -94,7 +95,7 @@ async fn run(cli: Cli) -> Result<(), PgvxError> {
                         serde_json::from_str(&resp)?
                     }
                     None => {
-                        let backend = build_backend(cli.mock)?;
+                        let backend = build_backend(cli.mock).await?;
                         let store = Store::open(&config.db_path)?;
                         let network_id = backend.ensure_network(&config.network_name).await?;
                         let controller =
@@ -116,21 +117,18 @@ async fn run(cli: Cli) -> Result<(), PgvxError> {
                     "bench runs directly against the backend; omit --api".to_string(),
                 ));
             }
-            let backend = build_backend(cli.mock)?;
+            let backend = build_backend(cli.mock).await?;
             run_bench(config, backend, cmd).await?;
         }
     }
     Ok(())
 }
 
-fn build_backend(use_mock: bool) -> Result<Arc<dyn VirtaxBackend>, PgvxError> {
+async fn build_backend(use_mock: bool) -> Result<Arc<dyn VirtaxBackend>, PgvxError> {
     if use_mock {
         Ok(Arc::new(MockVirtaxBackend::new()))
     } else {
-        Err(PgvxError::Backend(
-            "live Virtax backend is not wired yet (added in Task 8); pass --mock or set PGVX_MOCK=1"
-                .to_string(),
-        ))
+        Ok(Arc::new(LiveVirtaxBackend::from_env().await?))
     }
 }
 
