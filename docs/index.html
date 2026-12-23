@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>pgvx — Serverless PostgreSQL Branching on Virtax microVMs</title>
+  <meta
+    name="description"
+    content="pgvx runs each PostgreSQL branch as an isolated OCI microVM behind a single wake-on-connect TCP proxy, with warm copy-on-write forks, live resize without restart, and parallel migration labs."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Sticky Glass Navbar -->
+  <header class="nav-header" id="navHeader">
+    <div class="container nav-inner">
+      <a href="#top" class="brand-lockup" aria-label="pgvx home">
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <path d="M14 3L25 23H3L14 3Z" stroke="#7eb3c1" stroke-width="1.8" stroke-linejoin="round" />
+          <path d="M14 10L19.5 20H8.5L14 10Z" fill="#7eb3c1" fill-opacity="0.28" stroke="#d09372" stroke-width="1.3" stroke-linejoin="round" />
+        </svg>
+        <span>pgvx</span>
+        <span class="brand-sep">|</span>
+        <span class="brand-sub">built on Virtax</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#architecture">Architecture</a>
+        <a href="#capabilities">Migration Lab</a>
+        <a href="#commands">CLI &amp; API</a>
+        <a href="#notes">Under the Hood</a>
+        <a href="#faqs">FAQs</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a
+          href="https://github.com/BhigC/pgvx"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-primary btn-sm"
+        >
+          View on GitHub <span class="arrow-icon">&rarr;</span>
+        </a>
+        <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle menu" aria-expanded="false">
+          &#9776;
+        </button>
+      </div>
+    </div>
+    <div class="mobile-drawer" id="mobileDrawer">
+      <a href="#architecture">Architecture</a>
+      <a href="#capabilities">Migration Lab</a>
+      <a href="#commands">CLI &amp; API</a>
+      <a href="#notes">Under the Hood</a>
+      <a href="#faqs">FAQs</a>
+      <a href="https://github.com/BhigC/pgvx" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+        View on GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero & Interactive Workbench -->
+    <section class="hero-section">
+      <div class="hero-glow-wrap" aria-hidden="true">
+        <canvas id="hero-glow"></canvas>
+      </div>
+
+      <div class="container">
+        <div class="hero-content">
+          <div class="hero-eyebrow">
+            <span class="dot"></span>
+            Virtax Holiday Hackathon &middot; Open Source Control Plane
+          </div>
+
+          <h1 class="hero-title">
+            Serverless Postgres branching on isolated microVMs.
+          </h1>
+
+          <p class="hero-subtitle">
+            <code>pgvx</code> runs every PostgreSQL 17 branch as its own OCI microVM behind a single wake-on-connect TCP proxy &mdash; with warm copy-on-write snapshots, zero-restart live resize, and parallel DDL migration labs.
+          </p>
+
+          <div class="hero-ctas">
+            <a href="#commands" class="btn btn-primary btn-lg">
+              Quick start <span class="arrow-icon">&rarr;</span>
+            </a>
+            <a
+              href="https://github.com/BhigC/pgvx"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-outline btn-lg"
+            >
+              Browse repository
+            </a>
+          </div>
+
+          <div class="hero-meta-strip">
+            <span>Rust + Tokio</span>
+            <span>&middot;</span>
+            <span>PostgreSQL 17 OCI</span>
+            <span>&middot;</span>
+            <span>Virtax v0.1.18 SDK</span>
+            <span>&middot;</span>
+            <span>Mock &amp; KVM 6.17+</span>
+          </div>
+        </div>
+
+        <!-- Auto-Cycling Pill Tablist -->
+        <div class="workbench-controls">
+          <div class="pill-tablist" role="tablist" aria-label="pgvx workflows" id="workbenchTabs"></div>
+          <button type="button" class="pause-btn" id="pauseCycleBtn" aria-pressed="false">
+            <span id="pauseIcon">&#10074;&#10074;</span>
+            <span id="pauseLabel">Pause</span>
+          </button>
+        </div>
+
+        <!-- Split Interactive Workbench Card -->
+        <div class="workbench-card" id="workbenchCard" role="tabpanel">
+          <div class="workbench-left">
+            <div>
+              <div class="wb-eyebrow">
+                <span id="wbCategory">TCP Wire Proxy</span>
+                <span class="wb-badge" id="wbModule">src/pgwire/</span>
+              </div>
+              <h2 class="wb-prompt" id="wbPrompt"></h2>
+            </div>
+            <div class="wb-diagram" id="wbDiagram" aria-hidden="true"></div>
+          </div>
+
+          <div class="workbench-right">
+            <div>
+              <div class="wb-eyebrow">
+                <span>Execution Delta</span>
+                <span class="wb-badge" id="wbMetric"></span>
+              </div>
+              <div class="wb-diff-box">
+                <span class="diff-old" id="wbOld"></span>
+                <span class="diff-new" id="wbNew"></span>
+              </div>
+            </div>
+
+            <p class="wb-explanation" id="wbExplanation"></p>
+
+            <div class="wb-footer">
+              <button type="button" class="btn btn-outline btn-sm" id="wbNextBtn">
+                Try another <span class="arrow-icon">&rarr;</span>
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" id="wbCopyBtn">
+                Copy command
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Metrics Strip & Tech Stack Bar -->
+    <section class="metrics-section">
+      <div class="container">
+        <div class="metrics-grid">
+          <div class="metric-cell">
+            <div class="metric-value">1 Port</div>
+            <div class="metric-label">Single Postgres TCP proxy (:5432) routing by <code>user.&lt;branch&gt;</code> or <code>options='-c branch=...'</code></div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-value">0 Restarts</div>
+            <div class="metric-label">In-place CPU &amp; 128 MiB-step RAM resize followed by <code>SELECT pg_reload_conf()</code></div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-value">10&times; Fan-out</div>
+            <div class="metric-label">Parallel DDL migration experiments forked concurrently from one warm RAM snapshot</div>
+          </div>
+        </div>
+
+        <div class="stack-logos" aria-label="Core technologies">
+          <span class="stack-logo">PostgreSQL 17</span>
+          <span class="stack-logo">Virtax MicroVMs</span>
+          <span class="stack-logo">Rust &amp; Tokio</span>
+          <span class="stack-logo">Axum HTTP API</span>
+          <span class="stack-logo">SQLite WAL</span>
+          <span class="stack-logo">Prometheus</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture Showcase -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">MicroVM isolation, in every layer of the stack.</h2>
+          <p class="section-subtitle">
+            Every subsystem in <code>pgvx</code> maps directly to a bounded Rust module &mdash; from wire-level Postgres packet parsing to eBPF private networking and warm RAM snapshot management.
+          </p>
+        </div>
+
+        <!-- Split Architecture Explorer -->
+        <div class="stack-explorer">
+          <div class="stack-schematic">
+            <svg viewBox="0 0 560 320" fill="none" xmlns="http://www.w3.org/2000/svg" id="archSvg" role="img" aria-label="pgvx architecture diagram">
+              <!-- Connections -->
+              <path d="M120 68 H210" stroke="#7eb3c1" stroke-opacity="0.45" stroke-width="1.6" stroke-dasharray="4 4" />
+              <path d="M350 68 H420" stroke="#7eb3c1" stroke-opacity="0.45" stroke-width="1.6" />
+              <path d="M280 100 V142" stroke="#7eb3c1" stroke-opacity="0.55" stroke-width="1.6" />
+              <path d="M280 198 V236" stroke="#d09372" stroke-opacity="0.65" stroke-width="1.6" />
+              <path d="M210 170 H130 V236" stroke="#7eb3c1" stroke-opacity="0.35" stroke-width="1.5" />
+              <path d="M350 170 H430 V236" stroke="#7eb3c1" stroke-opacity="0.35" stroke-width="1.5" />
+
+              <!-- Client -->
+              <g data-node="pgwire">
+                <rect x="20" y="38" width="100" height="60" rx="10" fill="#202020" stroke="#7eb3c1" stroke-opacity="0.35" />
+                <text x="70" y="64" text-anchor="middle" fill="#f5f5f4" font-family="IBM Plex Mono, monospace" font-size="11">psql / app</text>
+                <text x="70" y="82" text-anchor="middle" fill="#a3c9d2" font-family="IBM Plex Mono, monospace" font-size="9">:5432</text>
+              </g>
+
+              <!-- PgProxy -->
+              <g class="arch-node" data-module="pgwire">
+                <rect x="210" y="34" width="140" height="66" rx="10" fill="#262626" stroke="#7eb3c1" stroke-width="1.5" />
+                <text x="280" y="62" text-anchor="middle" fill="#f5f5f4" font-family="Space Grotesk, sans-serif" font-size="13">PgProxy</text>
+                <text x="280" y="81" text-anchor="middle" fill="#7eb3c1" font-family="IBM Plex Mono, monospace" font-size="10">src/pgwire/</text>
+              </g>
+
+              <!-- API / CLI -->
+              <g class="arch-node" data-module="api">
+                <rect x="420" y="34" width="120" height="66" rx="10" fill="#202020" stroke="#7eb3c1" stroke-opacity="0.35" />
+                <text x="480" y="62" text-anchor="middle" fill="#f5f5f4" font-family="Space Grotesk, sans-serif" font-size="13">Axum &amp; CLI</text>
+                <text x="480" y="81" text-anchor="middle" fill="#a3c9d2" font-family="IBM Plex Mono, monospace" font-size="10">:7432 / v1</text>
+              </g>
+
+              <!-- ClusterController -->
+              <g class="arch-node" data-module="cluster">
+                <rect x="190" y="142" width="180" height="56" rx="10" fill="#202020" stroke="#7eb3c1" stroke-opacity="0.45" />
+                <text x="280" y="167" text-anchor="middle" fill="#f5f5f4" font-family="Space Grotesk, sans-serif" font-size="13">ClusterController</text>
+                <text x="280" y="185" text-anchor="middle" fill="#7eb3c1" font-family="IBM Plex Mono, monospace" font-size="10">src/cluster/</text>
+              </g>
+
+              <!-- SQLite Store -->
+              <g class="arch-node" data-module="store">
+                <rect x="45" y="236" width="145" height="58" rx="10" fill="#202020" stroke="#7fae93" stroke-opacity="0.45" />
+                <text x="117" y="262" text-anchor="middle" fill="#f5f5f4" font-family="Space Grotesk, sans-serif" font-size="12">SQLite WAL Store</text>
+                <text x="117" y="280" text-anchor="middle" fill="#74bd97" font-family="IBM Plex Mono, monospace" font-size="10">src/store/</text>
+              </g>
+
+              <!-- Virtax MicroVMs -->
+              <g class="arch-node" data-module="backend">
+                <rect x="208" y="236" width="144" height="58" rx="10" fill="#202020" stroke="#d09372" stroke-opacity="0.65" />
+                <text x="280" y="262" text-anchor="middle" fill="#f5f5f4" font-family="Space Grotesk, sans-serif" font-size="12">Virtax MicroVMs</text>
+                <text x="280" y="280" text-anchor="middle" fill="#e2b095" font-family="IBM Plex Mono, monospace" font-size="10">pgvx-net eBPF</text>
+              </g>
+
+              <!-- Migration Lab & Bench -->
+              <g class="arch-node" data-module="lab">
+                <rect x="370" y="236" width="165" height="58" rx="10" fill="#202020" stroke="#7bb0d4" stroke-opacity="0.45" />
+                <text x="452" y="262" text-anchor="middle" fill="#f5f5f4" font-family="Space Grotesk, sans-serif" font-size="12">Lab &amp; BenchSuite</text>
+                <text x="452" y="280" text-anchor="middle" fill="#7bb0d4" font-family="IBM Plex Mono, monospace" font-size="10">src/lab/ · bench/</text>
+              </g>
+            </svg>
+
+            <div class="stack-schematic-caption">
+              <h4 id="archCaptionTitle">src/pgwire/ &mdash; Wire-Level Branch Router</h4>
+              <p id="archCaptionBody">Bounds-checked Postgres initial packet parser (SSLRequest, CancelRequest, StartupMessage) extracting branch names and coalescing concurrent wake calls before forwarding.</p>
+            </div>
+          </div>
+
+          <div class="stack-list" id="archList" role="listbox" aria-label="pgvx modules"></div>
+        </div>
+
+        <!-- 3-Column Runtime Primitive Cards -->
+        <div class="three-col-grid">
+          <article class="runtime-card">
+            <div class="runtime-visual">
+              <div class="runtime-stat">pgvx-net</div>
+              <svg viewBox="0 0 280 90" fill="none" aria-hidden="true">
+                <rect x="8" y="34" width="66" height="26" rx="6" fill="#262626" stroke="#7eb3c1" stroke-opacity="0.6" />
+                <text x="41" y="51" text-anchor="middle" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="10">proxy</text>
+                <line x1="74" y1="47" x2="112" y2="20" stroke="#7eb3c1" stroke-width="1.4" />
+                <line x1="74" y1="47" x2="112" y2="47" stroke="#7eb3c1" stroke-width="1.4" />
+                <line x1="74" y1="47" x2="112" y2="74" stroke="#d09372" stroke-width="1.4" stroke-dasharray="3 3" />
+                <rect x="112" y="8" width="156" height="22" rx="5" fill="#181818" stroke="#74bd97" stroke-opacity="0.55" />
+                <text x="190" y="23" text-anchor="middle" fill="#74bd97" font-family="IBM Plex Mono" font-size="9.5">main · 10.42.0.11</text>
+                <rect x="112" y="36" width="156" height="22" rx="5" fill="#181818" stroke="#7eb3c1" stroke-opacity="0.55" />
+                <text x="190" y="51" text-anchor="middle" fill="#a3c9d2" font-family="IBM Plex Mono" font-size="9.5">feat-idx · 10.42.0.14</text>
+                <rect x="112" y="64" width="156" height="22" rx="5" fill="#181818" stroke="#d09372" stroke-opacity="0.45" />
+                <text x="190" y="79" text-anchor="middle" fill="#e2b095" font-family="IBM Plex Mono" font-size="9.5">staging · hibernated</text>
+              </svg>
+            </div>
+            <div class="runtime-body">
+              <h3>eBPF Private Networking</h3>
+              <p><code>ensure_network</code> attaches each branch microVM&rsquo;s <code>main</code> interface to a managed Virtax eBPF network with a private IPv4 address reachable by <code>PgProxy</code>.</p>
+              <a href="#commands" class="card-link">Inspect network config <span class="arrow-icon">&rarr;</span></a>
+            </div>
+          </article>
+
+          <article class="runtime-card">
+            <div class="runtime-visual">
+              <div class="runtime-stat">CoW Point</div>
+              <svg viewBox="0 0 280 90" fill="none" aria-hidden="true">
+                <circle cx="38" cy="45" r="14" fill="#262626" stroke="#7eb3c1" stroke-width="1.5" />
+                <text x="38" y="49" text-anchor="middle" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="9">RAM</text>
+                <path d="M52 45 C92 45 96 18 134 18" stroke="#7eb3c1" stroke-width="1.6" />
+                <path d="M52 45 H134" stroke="#74bd97" stroke-width="1.6" />
+                <path d="M52 45 C92 45 96 72 134 72" stroke="#d09372" stroke-width="1.6" />
+                <rect x="134" y="7" width="132" height="22" rx="5" fill="#181818" stroke="#7eb3c1" stroke-opacity="0.5" />
+                <text x="200" y="22" text-anchor="middle" fill="#a3c9d2" font-family="IBM Plex Mono" font-size="9.5">fork: no_index</text>
+                <rect x="134" y="34" width="132" height="22" rx="5" fill="#181818" stroke="#74bd97" stroke-opacity="0.5" />
+                <text x="200" y="49" text-anchor="middle" fill="#74bd97" font-family="IBM Plex Mono" font-size="9.5">fork: btree_idx</text>
+                <rect x="134" y="61" width="132" height="22" rx="5" fill="#181818" stroke="#d09372" stroke-opacity="0.5" />
+                <text x="200" y="76" text-anchor="middle" fill="#e2b095" font-family="IBM Plex Mono" font-size="9.5">fork: partial_idx</text>
+              </svg>
+            </div>
+            <div class="runtime-body">
+              <h3>Warm Copy-on-Write Points</h3>
+              <p>Forking and rollback capture a ready <code>Point</code>, copy its boot disk, start a warm microVM, and terminate inherited TCP client backends via <code>pg_terminate_backend</code>.</p>
+              <a href="#notes" class="card-link">How socket cleanup works <span class="arrow-icon">&rarr;</span></a>
+            </div>
+          </article>
+
+          <article class="runtime-card">
+            <div class="runtime-visual">
+              <div class="runtime-stat">1&times; wake</div>
+              <svg viewBox="0 0 280 90" fill="none" aria-hidden="true">
+                <path d="M16 18 H92 L126 45" stroke="#a3c9d2" stroke-width="1.4" />
+                <path d="M16 45 H126" stroke="#a3c9d2" stroke-width="1.4" />
+                <path d="M16 72 H92 L126 45" stroke="#a3c9d2" stroke-width="1.4" />
+                <rect x="126" y="28" width="70" height="34" rx="7" fill="#262626" stroke="#7eb3c1" stroke-width="1.5" />
+                <text x="161" y="49" text-anchor="middle" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="9.5">coalesce</text>
+                <line x1="196" y1="45" x2="222" y2="45" stroke="#74bd97" stroke-width="1.8" />
+                <rect x="222" y="28" width="48" height="34" rx="7" fill="#181818" stroke="#74bd97" />
+                <text x="246" y="49" text-anchor="middle" fill="#74bd97" font-family="IBM Plex Mono" font-size="9.5">VM</text>
+              </svg>
+            </div>
+            <div class="runtime-body">
+              <h3>Single-Flight Wake &amp; Reap</h3>
+              <p>Idle branches past <code>idle_timeout_secs</code> hibernate automatically. Concurrent client bursts coalesce onto a single <code>MachineHandle::wake</code> call before forwarding.</p>
+              <a href="#faqs" class="card-link">Read wake behavior <span class="arrow-icon">&rarr;</span></a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2x2 Deep-Dive Capabilities -->
+    <section class="section" id="capabilities">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">Workloads that demand real Postgres proof.</h2>
+          <p class="section-subtitle">
+            Instead of guessing index impact or risking production locks, fan competing DDL strategies out across warm microVM clones and inspect real <code>EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)</code> metrics.
+          </p>
+        </div>
+
+        <div class="bento-2x2">
+          <!-- Card 1: Parallel Migration Lab -->
+          <article class="two-tone-card">
+            <div class="two-tone-visual">
+              <table class="mini-table" aria-label="Migration lab comparison">
+                <thead>
+                  <tr>
+                    <th>Variant</th>
+                    <th>DDL Strategy</th>
+                    <th>Plan Signal</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>no_index</td>
+                    <td>baseline (empty)</td>
+                    <td>Seq Scan</td>
+                    <td><span class="pill-badge pill-warn">baseline</span></td>
+                  </tr>
+                  <tr>
+                    <td>btree</td>
+                    <td>composite (status, cust)</td>
+                    <td>Index Scan</td>
+                    <td><span class="pill-badge pill-info">indexed</span></td>
+                  </tr>
+                  <tr>
+                    <td>partial</td>
+                    <td>WHERE status='pending'</td>
+                    <td>Partial Index</td>
+                    <td><span class="pill-badge pill-success">lowest buf</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="two-tone-caption">
+              <h3>Parallel Migration Lab</h3>
+              <p><code>pgvx lab run</code> clones one warm <code>Point</code> across competing DDL variants, runs your target workload query, and parses execution time and shared buffer hits side by side.</p>
+            </div>
+          </article>
+
+          <!-- Card 2: Benchmark Suite -->
+          <article class="two-tone-card tint-teal">
+            <div class="two-tone-visual">
+              <svg viewBox="0 0 420 180" fill="none" aria-label="Four pgvx bench tracks">
+                <line x1="150" y1="14" x2="150" y2="166" stroke="rgba(126,179,193,0.18)" />
+                <line x1="280" y1="14" x2="280" y2="166" stroke="rgba(126,179,193,0.10)" stroke-dasharray="3 3" />
+
+                <text x="10" y="38" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="11">1. Warm vs Cold</text>
+                <line x1="168" y1="34" x2="236" y2="34" stroke="#7eb3c1" stroke-width="2" />
+                <circle cx="195" cy="34" r="5" fill="#7eb3c1" />
+                <text x="330" y="38" fill="#a3c9d2" font-family="IBM Plex Mono" font-size="10">hit ratio</text>
+
+                <text x="10" y="78" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="11">2. 10x Fan-out</text>
+                <line x1="185" y1="74" x2="310" y2="74" stroke="#74bd97" stroke-width="2" />
+                <circle cx="242" cy="74" r="5" fill="#74bd97" />
+                <text x="330" y="78" fill="#74bd97" font-family="IBM Plex Mono" font-size="10">p50 / p95</text>
+
+                <text x="10" y="118" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="11">3. Wake Latency</text>
+                <line x1="162" y1="114" x2="255" y2="114" stroke="#d09372" stroke-width="2" />
+                <circle cx="204" cy="114" r="5" fill="#d09372" />
+                <text x="330" y="118" fill="#e2b095" font-family="IBM Plex Mono" font-size="10">1st query</text>
+
+                <text x="10" y="158" fill="#f5f5f4" font-family="IBM Plex Mono" font-size="11">4. Live Resize</text>
+                <line x1="158" y1="154" x2="220" y2="154" stroke="#7bb0d4" stroke-width="2" />
+                <circle cx="182" cy="154" r="5" fill="#7bb0d4" />
+                <text x="330" y="158" fill="#7bb0d4" font-family="IBM Plex Mono" font-size="10">pg_reload</text>
+              </svg>
+            </div>
+            <div class="two-tone-caption">
+              <h3>Built-in Benchmark Suite</h3>
+              <p>Run <code>pgvx bench --fanout 10</code> against the deterministic 1M-row <code>orders</code>/<code>events</code> seed to output GitHub-flavored Markdown or <code>--json</code> reports across all four lifecycle tracks.</p>
+            </div>
+          </article>
+
+          <!-- Card 3: Interactive Rubric Comparison -->
+          <article class="two-tone-card tint-sage">
+            <div class="two-tone-visual">
+              <div class="rubric-toggle" role="tablist" aria-label="Compare branching architectures">
+                <button type="button" class="rubric-btn active" data-rubric="pgvx">pgvx microVMs</button>
+                <button type="button" class="rubric-btn" data-rubric="traditional">Shared cluster</button>
+              </div>
+              <div class="rubric-bars" id="rubricBars"></div>
+            </div>
+            <div class="two-tone-caption">
+              <h3>True Kernel &amp; Memory Isolation</h3>
+              <p>Each branch boots its own OCI Postgres 17 microVM with bounded <code>Size::new(...).most(...)</code> limits, avoiding noisy-neighbor I/O or shared-server restart blasts.</p>
+            </div>
+          </article>
+
+          <!-- Card 4: Mock Mode vs Linux KVM -->
+          <article class="two-tone-card tint-cocoa">
+            <div class="two-tone-visual">
+              <table class="mini-table" aria-label="Runtime environment requirements">
+                <thead>
+                  <tr>
+                    <th>Mode</th>
+                    <th>Host OS</th>
+                    <th>Backend</th>
+                    <th>Entrypoint</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Mock</td>
+                    <td>macOS / Linux</td>
+                    <td>In-memory mock</td>
+                    <td><code>--mock</code></td>
+                  </tr>
+                  <tr>
+                    <td>Live KVM</td>
+                    <td>Linux 6.17+</td>
+                    <td>Virtax v0.1.18</td>
+                    <td><code>VIRTAX_API</code></td>
+                  </tr>
+                  <tr>
+                    <td>Preflight</td>
+                    <td>x86_64 / arm64</td>
+                    <td>/dev/kvm + systemd</td>
+                    <td><code>verify-host.sh</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="two-tone-caption">
+              <h3>Mock Locally, Deploy on KVM 6.17+</h3>
+              <p>Smoke-test the CLI, proxy, Axum API, and migration lab on macOS with <code>PGVX_MOCK=1</code>, then verify a live Linux KVM host with <code>./scripts/verify-host.sh</code>.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Filterable CLI & API Reference -->
+    <section class="section" id="commands">
+      <div class="container">
+        <div class="section-header-row">
+          <div>
+            <h2 class="section-title">Commands &amp; endpoints, layer by layer.</h2>
+          </div>
+          <a
+            href="https://github.com/BhigC/pgvx/blob/main/README.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-outline"
+          >
+            Read full README <span class="arrow-icon">&rarr;</span>
+          </a>
+        </div>
+
+        <div class="filter-bar">
+          <div class="pill-tablist" role="tablist" aria-label="Command categories" id="cmdFilterTabs"></div>
+        </div>
+
+        <div class="cards-3x2" id="cmdGrid"></div>
+      </div>
+    </section>
+
+    <!-- Engineering Notes Bento (Testimonials Rhythm) -->
+    <section class="section" id="notes">
+      <div class="container">
+        <div class="section-header-row">
+          <h2 class="section-title">Engineered for the subtle failure modes.</h2>
+          <a
+            href="https://github.com/BhigC/pgvx/tree/main/src"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-outline"
+          >
+            Inspect source <span class="arrow-icon">&rarr;</span>
+          </a>
+        </div>
+
+        <div class="notes-bento">
+          <article class="note-card span-2 note-teal">
+            <blockquote class="note-lead">
+              &ldquo;Right after booting from a warm RAM snapshot, <code>pgvx</code> terminates inherited TCP client backends over <code>MachineHandle::exec</code> so forked branches never inherit the parent&rsquo;s dead sockets.&rdquo;
+            </blockquote>
+            <div class="note-attr">
+              <strong>Warm Snapshot Socket Hygiene</strong>
+              <span>src/backend/live.rs</span>
+            </div>
+          </article>
+
+          <article class="note-card note-cocoa">
+            <p class="note-body">
+              Startup reconciliation compares the WAL-mode SQLite metadata store against live Virtax VM state on daemon boot, keeping branch status accurate after restarts.
+            </p>
+            <div class="note-attr">
+              <strong>State Reconciliation</strong>
+              <span>src/store/</span>
+            </div>
+          </article>
+
+          <article class="note-card note-sage">
+            <p class="note-body">
+              Virtax requires live memory updates in 128 MiB steps from initial size within <code>max_vcpus</code> and <code>max_memory_mib</code>. <code>ClusterController</code> validates bounds before issuing <code>ALTER SYSTEM</code> + <code>pg_reload_conf()</code>.
+            </p>
+            <div class="note-attr">
+              <strong>Bounded Live Resize</strong>
+              <span>src/cluster/</span>
+            </div>
+          </article>
+
+          <article class="note-card note-steel">
+            <p class="note-body">
+              <code>LiveVirtaxBackend</code> intentionally sets <code>VmInfo::memory_rss_mib</code> to <code>0</code> because <code>virtax</code> v0.1.18 exposes worker/cluster memory totals rather than per-VM host RSS &mdash; never conflating guest config with host RAM.
+            </p>
+            <div class="note-attr">
+              <strong>Honest Memory Telemetry</strong>
+              <span>virtax v0.1.18</span>
+            </div>
+          </article>
+
+          <article class="note-card note-cocoa">
+            <p class="note-body">
+              Bootstrapping writes <code>/etc/postgresql/pgvx.conf</code> with short TCP keepalives, <code>pg_stat_statements</code>, and <code>max_worker_processes</code> sized to <code>max_vcpus.max(vcpus).max(8)</code> so scaled branches use new cores immediately.
+            </p>
+            <div class="note-attr">
+              <strong>OCI Bootstrap Config</strong>
+              <span>postgres:17</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQs (1:2 Split) -->
+    <section class="section" id="faqs">
+      <div class="container">
+        <div class="faq-grid">
+          <div>
+            <h2 class="section-title">FAQs</h2>
+            <p class="section-subtitle">
+              Practical answers on local mock mode, wire routing, and live Linux KVM deployment.
+            </p>
+            <div style="margin-top: 1.5rem;">
+              <a
+                href="https://github.com/BhigC/pgvx/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-outline"
+              >
+                Open an issue <span class="arrow-icon">&rarr;</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="faq-list" id="faqList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dual Audience Bottom CTA -->
+    <section class="section">
+      <div class="container">
+        <div class="dual-cta-grid">
+          <div class="cta-card teal">
+            <span class="cta-eyebrow">Local development</span>
+            <h3>Try pgvx in mock mode</h3>
+            <p>Run the full test suite, CLI, proxy, and migration lab locally on macOS or Linux without a KVM host.</p>
+            <div class="cta-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="copyQuickstartBtn">
+                Copy quickstart <span class="arrow-icon">&rarr;</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="cta-card sage">
+            <span class="cta-eyebrow">Linux KVM 6.17+</span>
+            <h3>Deploy with Virtax microVMs</h3>
+            <p>Run <code>./scripts/verify-host.sh</code>, seed the 1M-row demo dataset, and benchmark 10-way concurrent warm forks.</p>
+            <div class="cta-actions">
+              <a
+                href="https://github.com/BhigC/pgvx"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-outline btn-lg"
+              >
+                Explore BhigC/pgvx <span class="arrow-icon">&rarr;</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div>
+          <a href="#top" class="brand-lockup" style="margin-bottom: 1rem;">
+            <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+              <path d="M14 3L25 23H3L14 3Z" stroke="#7eb3c1" stroke-width="1.8" stroke-linejoin="round" />
+              <path d="M14 10L19.5 20H8.5L14 10Z" fill="#7eb3c1" fill-opacity="0.28" stroke="#d09372" stroke-width="1.3" stroke-linejoin="round" />
+            </svg>
+            <span>pgvx</span>
+          </a>
+          <p style="color: var(--text-muted); font-size: 0.875rem; max-width: 19rem; margin: 0.75rem 0 0;">
+            Serverless PostgreSQL branching control plane built on Virtax OCI microVMs.
+          </p>
+        </div>
+
+        <div class="footer-col">
+          <h4>Subsystems</h4>
+          <ul>
+            <li><a href="https://github.com/BhigC/pgvx/tree/main/src/pgwire" target="_blank" rel="noopener noreferrer">src/pgwire (TCP Proxy)</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/tree/main/src/cluster" target="_blank" rel="noopener noreferrer">src/cluster (Controller)</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/tree/main/src/lab" target="_blank" rel="noopener noreferrer">src/lab (Migration Lab)</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/tree/main/src/bench" target="_blank" rel="noopener noreferrer">src/bench (BenchSuite)</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Resources</h4>
+          <ul>
+            <li><a href="https://github.com/BhigC/pgvx/blob/main/README.md" target="_blank" rel="noopener noreferrer">README &amp; Setup</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/blob/main/scripts/verify-host.sh" target="_blank" rel="noopener noreferrer">Host Preflight Script</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/blob/main/scripts/demo-seed.sql" target="_blank" rel="noopener noreferrer">1M-Row Demo Seed</a></li>
+            <li><a href="#faqs">FAQs</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Repository</h4>
+          <ul>
+            <li><a href="https://github.com/BhigC/pgvx" target="_blank" rel="noopener noreferrer">GitHub &middot; BhigC/pgvx</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/issues" target="_blank" rel="noopener noreferrer">Issues</a></li>
+            <li><a href="https://github.com/BhigC/pgvx/pulls" target="_blank" rel="noopener noreferrer">Pull Requests</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>pgvx &middot; Virtax Holiday Hackathon</span>
+        <span>Built with Rust, PostgreSQL 17 &amp; Virtax SDK v0.1.18</span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite">Copied to clipboard</div>
+
+  <script src="app.js"></script>
+</body>
+</html>
