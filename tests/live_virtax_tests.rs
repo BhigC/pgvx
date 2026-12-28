@@ -366,15 +366,17 @@ async fn test_live_migration_lab_parallel_and_cleanup() {
         let (pg, conn_task) = connect_pg(&main.private_ip, 5432, None)
             .await
             .map_err(|e| format!("connect main: {e}"))?;
-        let seed_res = pg
-            .batch_execute(
+        let seed_res = async {
+            pg.batch_execute(
                 "CREATE TABLE lab_items (id int primary key, status text not null);
                  INSERT INTO lab_items SELECT g, CASE WHEN g % 10 = 0 THEN 'open' ELSE 'done' END
-                 FROM generate_series(1, 50000) AS g;
-                 VACUUM ANALYZE lab_items;",
+                 FROM generate_series(1, 50000) AS g;",
             )
-            .await
-            .map_err(|e| format!("seed lab_items: {e}"));
+            .await?;
+            pg.batch_execute("VACUUM ANALYZE lab_items;").await
+        }
+        .await
+        .map_err(|e| format!("seed lab_items: {e}"));
         conn_task.abort();
         seed_res?;
 
