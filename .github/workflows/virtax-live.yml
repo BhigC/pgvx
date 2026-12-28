@@ -3,10 +3,6 @@ name: Virtax Live KVM E2E & Benchmarks
 on:
   workflow_dispatch:
     inputs:
-      pool_size:
-        description: "Single-node Virtax storage pool size (e.g. 16GiB)"
-        default: "16GiB"
-        required: false
       fanout:
         description: "Parallel fork fanout count for pgvx bench"
         default: "10"
@@ -25,50 +21,37 @@ jobs:
       - name: Checkout pgvx
         uses: actions/checkout@v4
 
-      - name: Inspect runner kernel, KVM, systemd, and reclaim disk
-        id: probe
+      - name: Inspect runner kernel, KVM, systemd, and verify host
         run: |
+          set -euo pipefail
           mkdir -p artifacts
           {
             echo "=== UNAME ==="
             uname -a
-            cat /etc/os-release
             echo "=== CPU FLAGS (vmx/svm) ==="
             grep -c -E 'vmx|svm' /proc/cpuinfo || true
             echo "=== /dev/kvm ==="
-            ls -la /dev/kvm || true
-            echo "=== PID 1 / SYSTEMD ==="
-            ps -p 1 -o pid,comm,args
-            systemctl is-system-running || true
-            echo "=== KERNEL CONFIG (DIRTY HELPERS / KVM) ==="
-            if [ -f "/boot/config-$(uname -r)" ]; then
-              grep -E 'CONFIG_MAPPING_DIRTY_HELPERS|CONFIG_KVM=' "/boot/config-$(uname -r)" || true
-            else
-              echo "no /boot/config-$(uname -r)"
-            fi
+            ls -la /dev/kvm
+            echo "=== KERNEL CONFIG ==="
+            grep -E 'CONFIG_MAPPING_DIRTY_HELPERS|CONFIG_KVM=' "/boot/config-$(uname -r)" || true
             echo "=== NETWORK ==="
             ip -br -4 addr
             ip route get 1.1.1.1
-            echo "=== MEMORY & DISK (BEFORE) ==="
+            echo "=== MEMORY & DISK ==="
             free -h
             df -h /
           } | tee artifacts/host-probe.log
 
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules || true
-            sudo udevadm trigger --name-match=kvm || true
-            sudo chmod 666 /dev/kvm
-          fi
-
-          # Reclaim ~30 GB on the runner root volume for Virtax pool.img + cargo target
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/.ghcup || true
-          df -h / | tee -a artifacts/host-probe.log
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          sudo chmod 666 /dev/kvm
 
           ./scripts/verify-host.sh | tee artifacts/verify-host.log
 
       - name: Configure localhost SSH for virtax-install
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq openssh-server jq postgresql-client
           sudo systemctl enable --now ssh || sudo service ssh start
@@ -85,6 +68,7 @@ jobs:
 
       - name: Install single-node Virtax cluster via virtax-install
         run: |
+          set -euo pipefail
           mkdir -p ~/virtax-one
           cd ~/virtax-one
           curl -fsSLO https://storage.googleapis.com/virtax-releases/latest/virtax-install-linux-x86_64
@@ -94,7 +78,10 @@ jobs:
           mv virtax-install-linux-x86_64 virtax-install
 
           ./virtax-install init --example single-node
-          POOL_SIZE="${{ inputs.pool_size || '16GiB' }}"
+          cp cluster.toml "$GITHUB_WORKSPACE/artifacts/starter-cluster.toml"
+          echo "=== STARTER cluster.toml ==="
+          cat cluster.toml
+
           cat > cluster.toml <<EOF
           [cluster]
           ssh = "${USER}@${HOST_IP}"
@@ -115,18 +102,10 @@ jobs:
           [cluster.worker]
           outside = "${OUTSIDE_IF}"
 
-          [cluster.storage]
-          size = "${POOL_SIZE}"
-
           [[ingress]]
           name = "ingress-0"
           addresses = ["${HOST_IP}"]
           EOF
-
-          # Inspect example file in case storage table key differs
-          echo "=== GENERATED EXAMPLE (reference) ==="
-          ./virtax-install init --example single-node --force -o example-ref.toml 2>/dev/null || true
-          cat example-ref.toml 2>/dev/null || true
 
           echo "=== DRY RUN ==="
           ./virtax-install up cluster.toml --dry-run 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/virtax-dry-run.log"
@@ -137,12 +116,14 @@ jobs:
           curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
           export PATH="$HOME/.local/bin:$PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          API_KEY="$(cat ~/virtax-one/.virtax-state/api-key)"
           echo "VIRTAX_API=${HOST_IP}" >> "$GITHUB_ENV"
-          echo "VIRTAX_API_KEY=$(cat ~/virtax-one/.virtax-state/api-key)" >> "$GITHUB_ENV"
-          VIRTAX_API="${HOST_IP}" VIRTAX_API_KEY="$(cat ~/virtax-one/.virtax-state/api-key)" vx node list | tee "$GITHUB_WORKSPACE/artifacts/vx-nodes.log"
+          echo "VIRTAX_API_KEY=${API_KEY}" >> "$GITHUB_ENV"
+          VIRTAX_API="${HOST_IP}" VIRTAX_API_KEY="${API_KEY}" vx node list | tee "$GITHUB_WORKSPACE/artifacts/vx-nodes.log"
 
       - name: Install Rust 1.100+ toolchain
         run: |
+          set -euo pipefail
           rustup update stable --no-self-update || true
           rustup default stable
           rustc --version
@@ -152,21 +133,22 @@ jobs:
         env:
           VIRTAX_LIVE_TEST: "1"
         run: |
-          cargo test --test live_virtax_tests -- --ignored --nocapture 2>&1 | tee artifacts/live-tests.log
+          set -euo pipefail
+          cargo test --test live_virtax_tests -- --ignored --test-threads=1 --nocapture 2>&1 | tee artifacts/live-tests.log
 
       - name: Build release binary and run pgvx init, seed, lab, and bench
         run: |
+          set -euo pipefail
           cargo build --release
           ./target/release/pgvx --db-path /tmp/pgvx-live.db init | tee artifacts/pgvx-init.json
           MAIN_IP=$(jq -r '.private_ip' artifacts/pgvx-init.json)
-          echo "Main Postgres private IP: $MAIN_IP"
+          MAIN_VM=$(jq -r '.vm_id' artifacts/pgvx-init.json)
+          echo "Main Postgres VM=$MAIN_VM private_ip=$MAIN_IP"
 
-          # Run demo seed inside the main VM via vx or direct psql if routable
           if PGPASSWORD=postgres psql -h "$MAIN_IP" -p 5432 -U postgres -c "SELECT 1" >/dev/null 2>&1; then
             PGPASSWORD=postgres psql -h "$MAIN_IP" -p 5432 -U postgres -f scripts/demo-seed.sql | tee artifacts/demo-seed.log
           else
-            echo "Direct host->private_ip psql not routable; seeding via vx machine exec" | tee artifacts/demo-seed.log
-            MAIN_VM=$(jq -r '.vm_id' artifacts/pgvx-init.json)
+            echo "Seeding via vx machine fs write + vx machine exec" | tee artifacts/demo-seed.log
             cat scripts/demo-seed.sql | vx machine fs write "$MAIN_VM" /tmp/demo-seed.sql
             vx machine exec "$MAIN_VM" -- psql -U postgres -f /tmp/demo-seed.sql | tee -a artifacts/demo-seed.log
           fi
@@ -184,6 +166,13 @@ jobs:
             --fanout "$FANOUT" \
             --workload "SELECT id, amount_cents, created_at FROM orders WHERE customer_id = 42 AND status = 'paid' ORDER BY created_at DESC LIMIT 20" \
             2>&1 | tee artifacts/bench-report.md
+
+          ./target/release/pgvx --db-path /tmp/pgvx-live.db bench \
+            --source main \
+            --fanout "$FANOUT" \
+            --workload "SELECT id, amount_cents, created_at FROM orders WHERE customer_id = 42 AND status = 'paid' ORDER BY created_at DESC LIMIT 20" \
+            --json \
+            > artifacts/bench-report.json
 
       - name: Upload live logs and benchmark artifacts
         if: always()
