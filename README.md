@@ -12,7 +12,7 @@
 - `src/lab/`: parallel `MigrationLab` fanning competing DDL migrations out across warm forks of one `Point` and parsing `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` metrics.
 - `src/bench/`: `BenchSuite` measuring warm fork vs cold boot, concurrent fan-out, hibernate/wake, and live resize.
 - `src/api/` and `src/cli/`: Axum HTTP control API (`/health`, `/metrics`, `/v1/branches`, `/v1/points`, `/v1/lab/run`), Prometheus exposition output, and the `pgvx` CLI.
-- `src/backend/live.rs`: live adapter built on the `virtax` v0.1.18 crates.io SDK.
+- `src/backend/live.rs`: live adapter built on the `virtax` v0.1.25 crates.io SDK.
 - `scripts/`: non-destructive host preflight (`scripts/verify-host.sh`) and deterministic 1M-row Postgres seed (`scripts/demo-seed.sql`).
 
 ## How `pgvx` Uses Virtax Under the Hood
@@ -22,7 +22,7 @@
 - **Warm copy-on-write `Point`s (`MachineHandle::capture`, `PointHandle::boot_disk`, `machines().create_from_point`):** Forking and rollback capture or reuse a ready `Point`, copy its boot disk, and start a new microVM on the same private network. Right after booting from a warm RAM snapshot, `pgvx` executes `pg_terminate_backend` over `MachineHandle::exec` against inherited TCP client backends (`backend_type = 'client backend' AND pid <> pg_backend_pid() AND client_addr IS NOT NULL`) so forked branches do not inherit the parent's dead sockets.
 - **Hibernate and wake (`MachineHandle::hibernate`, `MachineHandle::wake`):** The idle reaper hibernates running branches past `idle_timeout_secs` when active connection count is zero. When a client connects through `PgProxy`, concurrent connections for the same branch coalesce onto a single `wake` call before forwarding the stripped `StartupMessage`.
 - **Live resize (`MachineHandle::resize` + `pg_reload_conf()`):** Running branches resize CPU and memory in place (Virtax requires memory updates in 128 MiB steps from initial size, within `max_vcpus` and `max_memory_mib`). `pgvx` then runs `ALTER SYSTEM` statements plus `SELECT pg_reload_conf();` over `MachineHandle::exec` without restarting Postgres.
-- **Memory reporting note (`virtax` v0.1.18):** The `virtax` v0.1.18 `Machine` type does not expose per-VM host RSS; Virtax reports whole-worker `memory_in_use` and cluster-level `memory_used`. Accordingly, `LiveVirtaxBackend` populates `VmInfo::memory_rss_mib` with `0` rather than conflating configured guest memory with host RSS. Check worker or cluster totals via Virtax directly when profiling host RAM savings.
+- **Memory reporting note (`virtax` v0.1.25):** The `virtax` v0.1.25 `Machine` type does not expose per-VM host RSS; Virtax reports whole-worker `memory_in_use` and cluster-level `memory_used`. Accordingly, `LiveVirtaxBackend` populates `VmInfo::memory_rss_mib` with `0` rather than conflating configured guest memory with host RSS. Check worker or cluster totals via Virtax directly when profiling host RAM savings.
 
 ## Running Locally (Mock Mode)
 

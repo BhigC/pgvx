@@ -18,7 +18,7 @@ tokio-stream = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
-virtax = "0.1.18"
+virtax = "0.1.25"
 
 [dev-dependencies]
 tokio-postgres = "0.7"

@@ -23,7 +23,7 @@ const POSTGRES_READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const MIB_BYTES: u64 = 1024 * 1024;
 const PRIMARY_NET_NAME: &str = "main";
 
-/// Live `VirtaxBackend` implementation backed by the `virtax` v0.1.18 Rust SDK.
+/// Live `VirtaxBackend` implementation backed by the `virtax` v0.1.25 Rust SDK.
 #[derive(Clone)]
 pub struct LiveVirtaxBackend {
     client: Client,
@@ -609,7 +609,7 @@ fn machine_to_vm_info_with_ip_policy(machine: &Machine, require_ip: bool) -> Res
         .unwrap_or(memory_mib)
         .max(memory_mib);
 
-    // Virtax v0.1.18 exposes worker-level `memory_in_use` and cluster-level `memory_used`,
+    // Virtax v0.1.25 exposes worker-level `memory_in_use` and cluster-level `memory_used`,
     // not per-VM host RSS on `Machine`, so report 0 instead of conflating configured RAM with RSS.
     Ok(VmInfo {
         id: machine.id.to_string(),

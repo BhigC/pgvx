@@ -405,7 +405,7 @@
       key: "backend",
       name: "Virtax Live Adapter",
       path: "src/backend/live.rs",
-      title: "src/backend/live.rs — Virtax v0.1.18 SDK",
+      title: "src/backend/live.rs — Virtax v0.1.25 SDK",
       desc: "Builds OCI boot disks from postgres:17, creates bounded microVMs on pgvx-net, captures warm RAM Points, and runs MachineHandle::exec for pg_reload_conf and socket cleanup.",
     },
     {
