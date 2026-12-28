@@ -142,4 +142,41 @@ pgvx bench --fanout 10 --json
 
 ### Benchmark Results
 
-Live benchmark numbers are not yet recorded in this repository because development and unit verification ran on macOS without KVM. Capture real numbers on a Linux KVM kernel 6.17+ host running Virtax using the `pgvx bench --fanout 10` commands above before submitting the final demo.
+Captured live on a single-node Virtax v0.1.25 cluster (`Ubuntu 24.04`, Linux kernel `7.0.0-1020-azure`, 8 vCPU nested `/dev/kvm`, 15 GiB RAM, `CONFIG_MAPPING_DIRTY_HELPERS=y`) against the seeded 1,000,000-row dataset (`scripts/demo-seed.sql`: 500k `orders` + 500k `events`). Full reproducible CI run and logs: [GitHub Actions Run #4](https://github.com/BhigC/pgvx/actions/runs/52288989544).
+
+- **Local unit & mock integration suite (`cargo test`):** `46 passed, 0 failed`
+- **Live Virtax KVM integration suite (`VIRTAX_LIVE_TEST=1 cargo test --test live_virtax_tests -- --ignored --test-threads=1`):** `5 passed, 0 failed` in `104.98s` (`test_live_init_cluster`, `test_live_warm_point_fork_and_orphan_cleanup`, `test_live_hibernate_wake_through_proxy`, `test_live_resize_and_pg_reload`, `test_live_migration_lab_parallel_and_cleanup`).
+
+#### Speculative Migration Lab (`pgvx lab run` on 1M rows, 2 parallel warm forks, total wall: `3574.23 ms`)
+
+| Variant | DDL (ms) | Query (ms) | Plan (ms) | Buf Hit | Buf Read | Hit % | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `idx_customer` | 770.98 | 0.57 | 1.55 | 13 | 3 | 81.2% | ok |
+| `idx_status_partial` | 297.18 | 0.12 | 1.91 | 2 | 0 | 100.0% | ok |
+
+#### Warm Fork vs Cold Start
+
+| Path | Provision (ms) | Query (ms) | Cache Hit % | Notes |
+| --- | ---: | ---: | ---: | --- |
+| Warm fork | 52.26 | 203.48 | 100.0% | 64.7x faster provision than cold OCI boot; first query served 100% from warm `shared_buffers` |
+| Cold start | 3382.07 | - | - | Fresh empty `postgres:17` VM without seeded `orders` table |
+
+#### Concurrent Fan-out (`--fanout 10`, 2 GiB per VM on 15.3 GiB worker with default `overcommit = 1.0`)
+
+| Requested | Succeeded | Failed | Wall (ms) | p50 (ms) | p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 6 | 4 | 334.60 | 271.82 | 334.17 |
+
+*(On a 15.3 GiB host without overcommit, 6 concurrent 2 GiB warm forks plus `main` (2 GiB) and `0.8 GiB` shared `Point` memory reach the `14.8 / 15.3 GiB` admission cap; setting `overcommit = 2.0` or using a 32 GiB host runs all 10.)*
+
+#### Hibernate / Wake
+
+| Hibernate (ms) | Wake (ms) | First Query (ms) | Cache Hit % |
+| ---: | ---: | ---: | ---: |
+| 143.51 | 55.07 | 215.25 | 100.0% |
+
+#### Live Resize (`2 vCPU / 2048 MiB` -> `4 vCPU / 4096 MiB`, zero reboot)
+
+| From | To | Resize (ms) | `pg_reload_conf()` (ms) | Post-Resize Query (ms) | Cache Hit % |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2 vCPU / 2048 MiB | 4 vCPU / 4096 MiB | 1.63 | 87.62 | 411.77 | 100.0% |
