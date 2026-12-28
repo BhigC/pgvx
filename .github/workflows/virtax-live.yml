@@ -3,6 +3,10 @@ name: Virtax Live KVM E2E & Benchmarks
 on:
   workflow_dispatch:
     inputs:
+      pool_size:
+        description: "Single-node Virtax storage pool size (leaves >= 20GiB free reserve)"
+        default: "32GiB"
+        required: false
       fanout:
         description: "Parallel fork fanout count for pgvx bench"
         default: "10"
@@ -78,35 +82,15 @@ jobs:
           mv virtax-install-linux-x86_64 virtax-install
 
           ./virtax-install init --example single-node
-          cp cluster.toml "$GITHUB_WORKSPACE/artifacts/starter-cluster.toml"
-          echo "=== STARTER cluster.toml ==="
-          cat cluster.toml
+          POOL_SIZE="${{ inputs.pool_size || '32GiB' }}"
+          sed -i \
+            -e "s|ubuntu@192.0.2.10|${USER}@${HOST_IP}|g" \
+            -e "s|192.0.2.10|${HOST_IP}|g" \
+            -e "s|outside = \"eth0\"|outside = \"${OUTSIDE_IF}\"|g" \
+            -e "s|size = \"64GiB\"|size = \"${POOL_SIZE}\"|g" \
+            cluster.toml
 
-          cat > cluster.toml <<EOF
-          [cluster]
-          ssh = "${USER}@${HOST_IP}"
-          at = "${HOST_IP}"
-          name_servers = ["1.1.1.1", "8.8.8.8"]
-
-          [[cluster.ranges]]
-          name = "ports"
-          use = "ports"
-          blocks = ["${HOST_IP}/32"]
-          only = [{ from = 30000, to = 32767 }]
-
-          [[cluster.ranges]]
-          name = "hosts"
-          use = "hosts"
-          blocks = ["${HOST_IP}/32"]
-
-          [cluster.worker]
-          outside = "${OUTSIDE_IF}"
-
-          [[ingress]]
-          name = "ingress-0"
-          addresses = ["${HOST_IP}"]
-          EOF
-
+          cp cluster.toml "$GITHUB_WORKSPACE/artifacts/cluster.toml"
           echo "=== DRY RUN ==="
           ./virtax-install up cluster.toml --dry-run 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/virtax-dry-run.log"
 
